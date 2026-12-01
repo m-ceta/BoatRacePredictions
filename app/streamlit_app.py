@@ -343,7 +343,7 @@ def _format_trifecta_frame(frame: pd.DataFrame) -> pd.DataFrame:
     columns = [
         ("display_rank_no", "No"),
         ("trifecta", "買い目"),
-        (display_probability_col, "予想確率(%)"),
+        (display_probability_col, "予想スコア"),
         ("odds", "現在オッズ"),
     ]
     for source, _label in columns:
@@ -373,12 +373,12 @@ def _ranking_column_config(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def _trifecta_column_config(frame: pd.DataFrame) -> dict[str, Any]:
-    probabilities = pd.to_numeric(frame.get("予想確率(%)", pd.Series(dtype=float)), errors="coerce").dropna()
+    probabilities = pd.to_numeric(frame.get("予想スコア", pd.Series(dtype=float)), errors="coerce").dropna()
     probability_max = 30.0 if probabilities.empty or float(probabilities.max()) <= 30.0 else 100.0
     return {
-        "予想確率(%)": st.column_config.ProgressColumn(
-            "予想確率(%)",
-            format="%.2f%%",
+        "予想スコア": st.column_config.ProgressColumn(
+            "予想スコア",
+            format="%.2f",
             min_value=0.0,
             max_value=probability_max,
         ),
@@ -492,7 +492,7 @@ def _render_trifecta_table(frame: pd.DataFrame) -> None:
         probabilities = pd.to_numeric(frame[probability_col], errors="coerce").dropna()
         probability_max = 30.0 if probabilities.empty or float(probabilities.max()) <= 30.0 else 100.0
         bars[str(probability_col)] = (0.0, probability_max, "#dff3df")
-        formats[str(probability_col)] = "{:.2f}%"
+        formats[str(probability_col)] = "{:.2f}"
     if odds_col is not None:
         formats[str(odds_col)] = "{:.1f}"
     _render_centered_prediction_table(frame, formats=formats, bars=bars)
@@ -522,8 +522,8 @@ def _render_prediction_guide() -> None:
             """
 **3連単予想一覧**
 
-- `No` は3連単予想の予想確率が高い順の順位です。No.1が最上位で、No.1〜3は上位3点を表します。
-- `予想確率(%)` は補正後の3連単確率です。1レース120通りを合計すると100%になるように正規化しています。
+- `No` は3連単予想の予想スコアが高い順の順位です。No.1が最上位で、No.1〜3は上位3点を表します。
+- `予想スコア` は、各買い目の確率を全120通りの合計が100になるように調整した値です。
 - `オッズ` は取得できた場合だけ表示します。
 
 **上部の指標**
@@ -534,7 +534,7 @@ def _render_prediction_guide() -> None:
 
 **期待値と買い判断**
 
-- 内部の期待値は、一覧の `予想確率(%)` を確率へ戻し、現在オッズを掛けて計算しています。
+- 内部の期待値は、一覧の `予想スコア` を100で割って確率へ戻し、現在オッズを掛けて計算しています。
 - 買い判断は期待値計算には残していますが、一覧では予想順位・確率・オッズを優先して表示します。
 - 3連単予想 No.1〜3 的中確率が低いレースや、イン勝ち確率が低く展開が割れやすいレースは、予想順位が下がりやすいため慎重に見てください。
 """
@@ -858,7 +858,8 @@ def render_prediction_tab() -> None:
     ranking_frame = _sort_ranking_frame(ranking_frame, "prediction_ranking")
     _render_ranking_table(ranking_frame)
 
-    st.markdown("**三連単候補**")
+    st.markdown("**3連単予想**")
+    st.caption("予想スコアは、各買い目の確率を全120通りの合計が100になるように調整した値です。表示は上位の買い目のみです。")
     trifecta_display = _trifecta_display_frame(prediction)
     trifecta_frame = _format_trifecta_frame(trifecta_display)
     _render_trifecta_table(trifecta_frame)
