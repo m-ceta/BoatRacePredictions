@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 
 import pandas as pd
+import pytest
 
 from src.features.streaming_builder import (
     HistoryCarryovers,
@@ -10,6 +11,24 @@ from src.features.streaming_builder import (
     RESULT_PARQUET_SCHEMA,
     add_racer_history_features_streaming,
 )
+
+
+@pytest.mark.parametrize("missing_first", [False, True])
+def test_incremental_parquet_writer_handles_missing_courses(tmp_path, missing_first) -> None:
+    output_path = tmp_path / "base_bucket.parquet"
+    complete = pd.DataFrame({"course": [1, 2]})
+    missing = pd.DataFrame({"course": [3.0, float("nan")]})
+    frames = [missing, complete] if missing_first else [complete, missing]
+    writer = IncrementalParquetWriter(output_path)
+    try:
+        for frame in frames:
+            writer.write(frame)
+    finally:
+        writer.close()
+
+    result = pd.read_parquet(output_path)
+    expected = pd.concat(frames, ignore_index=True).astype({"course": "float64"})
+    pd.testing.assert_frame_equal(result, expected)
 
 
 def test_incremental_parquet_writer_preserves_explicit_string_schema(tmp_path) -> None:

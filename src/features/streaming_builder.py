@@ -131,6 +131,10 @@ class IncrementalParquetWriter:
 
 def _normalize_frame_for_arrow(frame: pd.DataFrame) -> pd.DataFrame:
     normalized = frame.copy()
+    # Missing courses promote pandas integers to floats in some monthly chunks.
+    # Keep inferred Parquet schemas stable, including chunks without missing values.
+    if "course" in normalized.columns:
+        normalized["course"] = pd.to_numeric(normalized["course"], errors="raise").astype("float64")
     for column in normalized.columns:
         series = normalized[column]
         if not pd.api.types.is_object_dtype(series):
