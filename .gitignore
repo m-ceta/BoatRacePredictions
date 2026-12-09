@@ -5,6 +5,7 @@ artifacts/
 artifacts_old/
 google_drive_credentials.json
 artifacts/google-drive-token.json
+.streamlit/secrets.toml
 tmp_processed_subset*/
 tmp_rowdata_subset*/
 *.7z

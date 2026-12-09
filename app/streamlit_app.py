@@ -817,25 +817,29 @@ def render_prediction_tab() -> None:
     try:
         load_cached_bundle.clear()
         with st.spinner("予測を実行しています..."):
+            from app.jev_ui import read_jev_settings
             prediction = predict_today(
                 venue=selected,
                 race_no=int(race_no),
                 config_path=config_path,
                 course_overrides=course_overrides,
                 st_overrides=st_adjustments,
+                jev_settings=read_jev_settings(),
             )
     except Exception as exc:  # pragma: no cover
         st.error(f"予測に失敗しました: {exc}")
         return
 
     st.success("予測が完了しました。")
+    from app.jev_ui import record_jev_result
+    record_jev_result(prediction)
     render_st_comparison(prediction)
     _render_model_accuracy_summary(config_path)
 
     metric_col1, metric_col2, metric_col3 = st.columns(3)
     with metric_col1:
         st.metric(
-            "3連単予想 No.1〜3 的中確率",
+            "通常v1のTop3的中確率（補正前）" if (getattr(prediction, "jev_status", None) or {}).get("applied") else "3連単予想 No.1〜3 的中確率",
             f"{float(_prediction_race_value(prediction, 'top3_hit_probability', 0.0)) * 100:.1f}%",
             str(_prediction_race_value(prediction, "top3_hit_probability_label", "-")),
         )
@@ -1085,6 +1089,8 @@ def main() -> None:
         render_train_tab()
     with tabs[5]:
         render_recent_backtest_tab()
+    from app.jev_ui import render_jev_footer
+    render_jev_footer()
 
 
 if __name__ == "__main__":

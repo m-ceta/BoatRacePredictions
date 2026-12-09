@@ -297,6 +297,7 @@ def predict_today(
     course_overrides: Any | None = None,
     st_adjustments: Any | None = None,
     st_overrides: Any | None = None,
+    jev_settings: Any | None = None,
 ) -> "TodayRacePrediction":
     from src.live import predict_today_race
 
@@ -309,4 +310,5 @@ def predict_today(
         course_overrides=course_overrides,
         st_adjustments=st_adjustments,
         st_overrides=st_overrides,
+        jev_settings=jev_settings,
     )

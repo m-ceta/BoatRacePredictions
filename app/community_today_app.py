@@ -202,6 +202,8 @@ def predict_today_cached(
     race_date: date,
     course_overrides: tuple[int, int, int, int, int, int],
     st_overrides: tuple[float | None, ...] | None = None,
+    jev_revision: tuple = (),
+    _jev_settings: Any | None = None,
 ) -> Any:
     from src.api import predict_today
 
@@ -212,6 +214,7 @@ def predict_today_cached(
         race_date=race_date,
         course_overrides=course_overrides,
         st_overrides=st_overrides,
+        jev_settings=_jev_settings,
     )
 
 
@@ -788,6 +791,8 @@ def render_prediction_tab() -> None:
             with st.spinner("共有データを確認しています..."):
                 ensure_shared_data(data_url, artifacts_url)
         with st.spinner("予測を実行しています..."):
+            from app.jev_ui import read_jev_settings, settings_revision
+            jev_settings = read_jev_settings()
             prediction = predict_today_cached(
                 config_path=default_config_path(),
                 venue=selected,
@@ -795,6 +800,8 @@ def render_prediction_tab() -> None:
                 race_date=current_jst_date(),
                 course_overrides=course_overrides,
                 st_overrides=st_adjustments,
+                jev_revision=settings_revision(jev_settings),
+                _jev_settings=jev_settings,
             )
     except Exception as exc:  # pragma: no cover
         log_exception_to_stderr(
@@ -810,13 +817,15 @@ def render_prediction_tab() -> None:
         return
 
     st.success("予測が完了しました。")
+    from app.jev_ui import record_jev_result
+    record_jev_result(prediction)
     render_st_comparison(prediction)
     _render_model_accuracy_summary(default_config_path())
 
     metric_col1, metric_col2, metric_col3 = st.columns(3)
     with metric_col1:
         st.metric(
-            "3連単予想 No.1〜3 的中確率",
+            "通常v1のTop3的中確率（補正前）" if (getattr(prediction, "jev_status", None) or {}).get("applied") else "3連単予想 No.1〜3 的中確率",
             f"{float(_prediction_race_value(prediction, 'top3_hit_probability', 0.0)) * 100:.1f}%",
             str(_prediction_race_value(prediction, "top3_hit_probability_label", "-")),
         )
@@ -861,6 +870,8 @@ def main() -> None:
         render_exception_details(exc)
 
     render_prediction_tab()
+    from app.jev_ui import render_jev_footer
+    render_jev_footer()
 
 
 if __name__ == "__main__":

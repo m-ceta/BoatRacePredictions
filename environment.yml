@@ -20,6 +20,7 @@ dependencies:
   - pytest>=8.2.0
   - ruff>=0.4.0
   - pip:
+      - pdfplumber==0.11.7
       - lhafile>=0.3.0
       - torch>=2.3.0
       - pytorch-tabnet>=4.1.0

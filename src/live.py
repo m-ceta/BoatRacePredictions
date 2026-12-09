@@ -120,6 +120,7 @@ class TodayRacePrediction:
     boatrace_title: str | None
     odds: pd.DataFrame | None = None
     st_comparison: pd.DataFrame | None = None
+    jev_status: dict[str, Any] | None = None
     race_scenario_id: str = "S6_MIXED_OTHER"
     race_scenario_name: str = "混合・その他型"
     race_scenario_description: str = "勝ち筋や上位構成が一つの典型に寄り切らない決着型です。"
@@ -200,6 +201,7 @@ def predict_today_race(
     course_overrides: Mapping[int, int] | Sequence[int] | str | None = None,
     st_adjustments: Sequence[float] | None = None,
     st_overrides: Sequence[float | None] | None = None,
+    jev_settings: Any | None = None,
 ) -> TodayRacePrediction:
     target_date = normalize_target_date(race_date)
     venue_code = normalize_venue_code(venue)
@@ -292,12 +294,23 @@ def predict_today_race(
         in_win_payload=getattr(bundle, "in_win_probability_model", None),
         in_collapse_payload=getattr(bundle, "in_collapse_probability_model", None),
     )
+    from src.jev_correction import apply_jev_correction
+
+    trifecta, jev_status = apply_jev_correction(
+        trifecta, race_entries, venue_code, target_date, jev_settings,
+    )
     confidence_score = calculate_prediction_confidence(ranking, trifecta)
     odds = fetch_boatrace_trifecta_odds(target_date, venue_code, int(race_no))
     odds_frame = None
     buy_candidates = None
     if odds:
         odds_frame = attach_odds_and_value(trifecta, odds)
+        if jev_status.get("applied"):
+            # The existing Top3 classifier was calibrated before comment correction.
+            odds_frame["buy_decision_source"] = "jev_uncalibrated"
+            odds_frame["buy_decision"] = "補正後は未検証"
+            odds_frame["recommended_bet_amount"] = 0
+            odds_frame["recommended_bet_units"] = 0
         buy_candidates = select_buy_candidates(odds_frame)
     race_upset_score = 0.0
     race_scenario_id = "S6_MIXED_OTHER"
@@ -315,6 +328,7 @@ def predict_today_race(
         race_date=target_date,
         ranking=ranking,
         st_comparison=st_comparison,
+        jev_status=jev_status,
         trifecta=trifecta,
         boatrace_title=boatrace_title,
         odds=odds_frame,
