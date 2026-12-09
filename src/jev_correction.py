@@ -1,4 +1,4 @@
-"""Optional, bounded Marugame comment correction. Never trains or replaces v1."""
+"""Optional, bounded Marugame comment/outlook correction; never replaces v1."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-PROMPT_VERSION = "marugame-comments-1"
+PROMPT_VERSION = "marugame-comments-outlook-2"
 _LOCK = threading.Lock()
 _LAST_CALL = 0.0
 
@@ -32,6 +32,8 @@ class JevSettings:
     strength: float = 0.10
     daily_limit: int = 50
     cache_dir: Path = Path("artifacts/jev_cache")
+    use_forecast: bool = False
+    forecast_strength: float = 0.08
 
     @classmethod
     def from_environment(cls):
@@ -53,8 +55,15 @@ def _clean(value):
     return unicodedata.normalize("NFKC", str(value or "")).strip()
 
 
-def comments_from_tables(tables, expected: dict[int, int]) -> dict[int, str]:
-    """Use only the identified comment column; never include tips or forecasts."""
+def _outlook_text(value):
+    text = str(value or "")
+    for lane, marker in enumerate("①②③④⑤⑥", 1):
+        text = text.replace(marker, f"{lane}号艇")
+    return _clean(text).replace("\n", "")
+
+
+def comments_from_tables(tables, expected: dict[int, int], *, include_forecast=False):
+    """Match six boats; keep optional outlook separate from player comments."""
     matches = []
     lineups = []
     rows, ids = {}, {}
@@ -62,12 +71,14 @@ def comments_from_tables(tables, expected: dict[int, int]) -> dict[int, str]:
     header_count = 0
     identified_rows = 0
     invalid_block = False
+    outlook = ""
+    awaiting_outlook = False
 
     def finish_block():
         if not invalid_block and set(ids) == set(range(1, 7)):
             lineups.append(ids.copy())
             if ids == expected:
-                matches.append(rows.copy())
+                matches.append((rows.copy(), outlook))
 
     for table in tables:
         for row in table or []:
@@ -84,6 +95,18 @@ def comments_from_tables(tables, expected: dict[int, int]) -> dict[int, str]:
             if schema is None or len(cells) != schema[0]:
                 continue
             comment_index = schema[1]
+            if include_forecast and len(ids) == 6 and not invalid_block:
+                if any("展望" in cell for cell in cells[:comment_index]):
+                    awaiting_outlook = True
+                if awaiting_outlook:
+                    narratives = [
+                        _outlook_text(cell) for cell in row[:comment_index]
+                        if re.search(r"[①-⑥]|[1-6]号艇", str(cell or ""))
+                        and not re.search(r"自信度|フォーカス", str(cell or ""))
+                    ]
+                    if len(narratives) == 1 and 3 <= len(narratives[0]) <= 1600:
+                        outlook = narratives[0]
+                        awaiting_outlook = False
             # PDF tables can merge boat number, registration and name into one cell.
             # Require adjacent boat/registration tokens, before the comment column.
             identities = re.findall(
@@ -98,6 +121,8 @@ def comments_from_tables(tables, expected: dict[int, int]) -> dict[int, str]:
                 finish_block()
                 rows, ids = {}, {}
                 invalid_block = False
+                outlook = ""
+                awaiting_outlook = False
             if lane != len(ids) + 1:
                 invalid_block = True
             ids[lane] = registration
@@ -111,7 +136,7 @@ def comments_from_tables(tables, expected: dict[int, int]) -> dict[int, str]:
         "exact_matches": len(matches), "matched_boats": matched_boats,
         "expected_lineup": expected, "closest_lineup": closest,
     }
-    if len(matches) != 1 or set(matches[0]) != set(range(1, 7)):
+    if len(matches) != 1 or set(matches[0][0]) != set(range(1, 7)):
         if not header_count:
             reason = "PDFの選手コメント見出しを抽出できません"
         elif not lineups:
@@ -121,14 +146,15 @@ def comments_from_tables(tables, expected: dict[int, int]) -> dict[int, str]:
         else:
             reason = "PDF内に同じ6艇が複数あり、対象レースを一意に照合できません"
         raise JevUnavailable(reason, diagnostics)
-    if any(len(text) > 1200 for text in matches[0].values()):
+    comments, outlook = matches[0]
+    if any(len(text) > 1200 for text in comments.values()):
         raise JevUnavailable("コメント列の抽出範囲が想定外です")
-    if not any(len(text) >= 3 for text in matches[0].values()):
+    if not any(len(text) >= 3 for text in comments.values()):
         raise JevUnavailable("利用できる選手コメントがありません")
-    return matches[0]
+    return {"comments": comments, "outlook": outlook} if include_forecast else comments
 
 
-def extract_pdf_comments(data: bytes, expected: dict[int, int]) -> dict[int, str]:
+def _extract_pdf_tables(data: bytes):
     import pdfplumber
 
     if not data.startswith(b"%PDF"):
@@ -139,7 +165,15 @@ def extract_pdf_comments(data: bytes, expected: dict[int, int]) -> dict[int, str
         # Simulated bold text is drawn twice at nearly identical coordinates.
         # Deduplicate glyphs, not repeated letters in legitimate player comments.
         tables = [table for page in pdf.pages for table in page.dedupe_chars().extract_tables()]
-    return comments_from_tables(tables, expected)
+    return tables
+
+
+def extract_pdf_comments(data: bytes, expected: dict[int, int]) -> dict[int, str]:
+    return comments_from_tables(_extract_pdf_tables(data), expected)
+
+
+def extract_pdf_race_context(data: bytes, expected: dict[int, int]):
+    return comments_from_tables(_extract_pdf_tables(data), expected, include_forecast=True)
 
 
 def _save_json(path, payload):
@@ -179,7 +213,7 @@ DIMENSIONS = {
 }
 
 
-def build_questions(comments):
+def build_questions(comments, outlook=""):
     questions = {}
     for lane in range(1, 7):
         for dimension, description in DIMENSIONS.items():
@@ -193,6 +227,9 @@ def build_questions(comments):
                 "criteria": {"good": "現在良好・改善した", "normal": "現在普通・悪くない",
                              "bad": "現在劣勢・不安がある", "unknown": "対象への言及なし・判断不能"},
             }
+    if outlook:
+        from src.jev_outlook import build_outlook_questions
+        questions.update(build_outlook_questions(outlook))
     return questions
 
 
@@ -203,7 +240,7 @@ def validate_answers(payload, questions):
         answer = answers.get(name, {})
         choice = answer.get("choice")
         probabilities = answer.get("probabilities", {})
-        choices = {"good", "normal", "bad", "unknown"}
+        choices = set(questions[name]["criteria"])
         if choice not in choices or set(probabilities) != choices:
             raise JevUnavailable("Jevの回答形式が不正です")
         values = [float(value) for value in probabilities.values()]
@@ -213,17 +250,20 @@ def validate_answers(payload, questions):
         if not math.isfinite(confidence) or not 0 <= confidence <= 1:
             raise JevUnavailable("Jevの確信度が不正です")
         # Interpretation certainty, not race-winning probability.
-        ratings[name] = (
-            {"good": 1., "normal": 0., "bad": -1., "unknown": 0.}[choice]
-            if float(probabilities[choice]) >= .7 and confidence >= .5 else 0.
-        )
+        certain = float(probabilities[choice]) >= .7 and confidence >= .5
+        if name.startswith("outlook_"):
+            ratings[name] = choice if certain else "unknown"
+        else:
+            ratings[name] = {"good": 1., "normal": 0., "bad": -1., "unknown": 0.}[choice] if certain else 0.
     return ratings
 
 
-def judge_comments(comments, settings, pdf_hash, expected):
+def judge_comments(comments, settings, pdf_hash, expected, outlook=""):
     global _LAST_CALL
-    questions = build_questions(comments)
+    questions = build_questions(comments, outlook)
     state = {f"boat{lane}": text for lane, text in comments.items()}
+    if outlook:
+        state["outlook"] = outlook
     digest = sha256(json.dumps({"pdf": pdf_hash, "lineup": expected, "state": state,
                                "model": settings.model, "prompt": PROMPT_VERSION}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     path = settings.cache_dir / f"judgment_{digest}.json"
@@ -252,7 +292,7 @@ def judge_comments(comments, settings, pdf_hash, expected):
     return ratings, False, payload.get("model", settings.model)
 
 
-def correct_probabilities(frame, ratings, strength):
+def correct_probabilities(frame, ratings, strength, forecast_rules=None, forecast_strength=0.08):
     result = frame.copy()
     tickets = result.trifecta.astype(str).str.split("-").map(lambda values: tuple(map(int, values)))
     if len(tickets) != 120 or set(tickets) != set(itertools.permutations(range(1, 7), 3)):
@@ -266,21 +306,25 @@ def correct_probabilities(frame, ratings, strength):
         sum(sum(w * ratings[f"boat{boat}_{dim}"] for w, dim in zip(weights[position], DIMENSIONS))
             for position, boat in enumerate(ticket)) / 3 for ticket in tickets
     ])
-    factors = np.clip(np.exp(strength * scores), .9, 1.1)
+    from src.jev_outlook import outlook_ticket_scores
+    forecast_scores = outlook_ticket_scores(tickets.tolist(), forecast_rules)
+    factors = np.clip(np.exp(strength * scores + forecast_strength * forecast_scores), .9, 1.1)
     corrected = probabilities * factors
     corrected /= corrected.sum()
     result["v1_adjusted_probability"] = probabilities
     result["jev_correction_factor"] = factors
+    result["jev_forecast_factor"] = np.exp(forecast_strength * forecast_scores)
     result["adjusted_probability"] = corrected
     return result
 
 
 def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=None):
     """Failures are nonfatal and never change the original DataFrame."""
-    status = {"enabled": False, "state": "disabled", "message": "無効", "applied": False}
+    status = {"enabled": False, "state": "disabled", "message": "外部予測を利用しない（通常v1）", "applied": False}
     try:
         settings = settings or JevSettings.from_environment()
         status["enabled"] = settings.enabled
+        status["forecast_requested"] = settings.use_forecast
         if not settings.enabled:
             return frame, status
         if venue_code != "15":
@@ -289,7 +333,9 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
             return frame, {**status, "state": "missing_key", "message": "有効・APIキー未設定（通常予測）"}
         if not math.isfinite(settings.strength) or not 0 <= settings.strength <= .3:
             raise JevUnavailable("補正強度の設定が不正です")
-        if settings.strength == 0:
+        if not math.isfinite(settings.forecast_strength) or not 0 <= settings.forecast_strength <= .3:
+            raise JevUnavailable("展望補正強度の設定が不正です")
+        if settings.strength == 0 and (not settings.use_forecast or settings.forecast_strength == 0):
             return frame, {**status, "state": "neutral", "message": "有効・補正強度0（通常予測）"}
         expected = dict(zip(race_entries.lane.astype(int), race_entries.racer_id.astype(int)))
         if len(race_entries) != 6 or set(expected) != set(range(1, 7)) or len(set(expected.values())) != 6:
@@ -298,15 +344,46 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
             data, url = _download_pdf(race_date, settings.cache_dir)
             pdf_hash = sha256(data).hexdigest()
             status.update(pdf_url=url, pdf_hash=pdf_hash)
-            comments = extract_pdf_comments(data, expected)
-            ratings, cached, model = judge_comments(comments, settings, pdf_hash, expected)
-        corrected = correct_probabilities(frame, ratings, settings.strength)
+            outlook = ""
+            if settings.use_forecast:
+                context = extract_pdf_race_context(data, expected)
+                comments, outlook = context["comments"], context["outlook"]
+            else:
+                comments = extract_pdf_comments(data, expected)
+            if outlook:
+                ratings, cached, model = judge_comments(comments, settings, pdf_hash, expected, outlook=outlook)
+            else:
+                ratings, cached, model = judge_comments(comments, settings, pdf_hash, expected)
+        from src.jev_outlook import grounded_outlook_rules
+        forecast_rules = grounded_outlook_rules(ratings, outlook) if outlook else None
+        corrected = correct_probabilities(
+            frame, ratings, settings.strength, forecast_rules,
+            settings.forecast_strength if settings.use_forecast else 0.,
+        )
         baseline_column = "adjusted_probability" if "adjusted_probability" in frame else "probability"
         changed = not np.allclose(corrected.adjusted_probability, frame[baseline_column], rtol=1e-10, atol=1e-12)
         status.update(state="applied" if changed else "neutral", applied=changed,
                       message="補正成功" if changed else "判定完了・補正不要（通常予測）",
                       cached=cached, model=model, pdf_url=url, pdf_hash=pdf_hash,
                       prompt_version=PROMPT_VERSION, ratings=ratings)
+        comment_only = correct_probabilities(frame, ratings, settings.strength)
+        forecast_applied = not np.allclose(
+            corrected.adjusted_probability, comment_only.adjusted_probability,
+            rtol=1e-10, atol=1e-12,
+        )
+        status.update(forecast_requested=settings.use_forecast, forecast_applied=forecast_applied,
+                      outlook=outlook, forecast_rules=forecast_rules)
+        if settings.use_forecast:
+            status["forecast_skip_reason"] = (
+                "" if forecast_applied else
+                "対象レースの展望を抽出できませんでした" if not outlook else
+                "根拠・確信度・条件を満たす主導艇を確定できませんでした" if not forecast_rules.get("primary") else
+                "補正上限等により、コメント補正のみの結果から変化がありませんでした"
+            )
+            status["message"] = (
+                "コメント・展望の補正成功" if forecast_applied and changed else
+                ("コメント補正成功・展望補正は見送り" if changed else "補正不要・通常v1を使用")
+            )
         return (corrected if changed else frame), status
     except JevUnavailable as exc:
         return frame, {

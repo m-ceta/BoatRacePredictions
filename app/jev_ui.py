@@ -1,5 +1,6 @@
 """Server-side secrets and small, non-secret Jev status display."""
 from hashlib import sha256
+from dataclasses import replace
 import os
 
 import pandas as pd
@@ -32,7 +33,27 @@ def read_jev_settings():
 def settings_revision(settings):
     # Only a digest participates in Streamlit cache keys; never the credential.
     return (settings.enabled, settings.model, settings.strength,
+            settings.use_forecast, settings.forecast_strength,
             sha256(settings.api_key.encode()).hexdigest())
+
+
+def render_jev_prediction_options(venue, key_prefix):
+    settings = read_jev_settings()
+    if str(venue) != "15":
+        return replace(settings, enabled=False, use_forecast=False)
+    selection = st.radio(
+        "外部予測を利用しますか？（丸亀のみ）", ["No", "Yes"], index=0,
+        horizontal=True, key=f"{key_prefix}_external_prediction",
+        help="No：通常v1。Yes：公式PDFの選手コメントと展開予想を使い、三連単を小幅補正します。",
+    )
+    use_external = selection == "Yes"
+    if use_external:
+        st.caption("公式の展望は他者の予想です。根拠が明確な艇同士の関係だけを小さく反映します。")
+        if not settings.enabled:
+            st.warning("Jev連携が無効です。Secretsの jev_enabled を有効にしてください。今回は通常予測になります。")
+        elif not settings.api_key:
+            st.warning("Jev APIキーが未設定です。今回は通常予測になります。")
+    return replace(settings, enabled=settings.enabled and use_external, use_forecast=use_external)
 
 
 def record_jev_result(prediction):
@@ -45,9 +66,9 @@ def record_jev_result(prediction):
         st.session_state["jev_last_result"]["comparison"] = pd.DataFrame({
             "買い目": frame["trifecta"],
             "通常v1 (%)": frame["v1_adjusted_probability"] * 100,
-            "コメント補正後 (%)": frame["adjusted_probability"] * 100,
+            "外部補正後 (%)": frame["adjusted_probability"] * 100,
         }).to_dict("records")
-        st.caption("コメント補正を適用しています。Top3的中確率は通常v1（補正前）の参考指標で、補正後のTop3には対応しません。")
+        st.caption("外部情報による補正を適用しています。Top3的中確率は通常v1（補正前）の参考指標で、補正後のTop3には対応しません。")
 
 
 def render_jev_footer():
@@ -67,6 +88,23 @@ def render_jev_footer():
                 st.caption("保存済みの判定を再利用（今回のJev API呼び出しなし）")
             if status.get("pdf_url"):
                 st.link_button("参照した丸亀公式PDF", status["pdf_url"])
+            if status.get("forecast_requested"):
+                st.caption("展望補正：" + ("適用" if status.get("forecast_applied") else "見送り"))
+                if status.get("forecast_skip_reason"):
+                    st.caption(status["forecast_skip_reason"])
+            if status.get("outlook"):
+                st.write("参照した公式の展望")
+                st.write(status["outlook"])
+            rules = status.get("forecast_rules")
+            if rules:
+                labels = {"primary": "主導・攻め候補", "beneficiary": "追走・展開利候補", "remain": "内側で残る候補"}
+                st.dataframe(pd.DataFrame([
+                    {"役割": label, "艇番": rules.get(role),
+                     "根拠文": rules.get("evidence", {}).get(role, "確かな根拠なし")}
+                    for role, label in labels.items()
+                ]), hide_index=True)
+                if rules.get("conditional_skipped"):
+                    st.caption("進入変更などの条件付き記述は、条件を確認できないため補正に使用していません。")
             diagnostics = status.get("diagnostics")
             if diagnostics:
                 st.caption(
@@ -94,4 +132,4 @@ def render_jev_footer():
             if status.get("comparison"):
                 st.caption("補正後の上位20候補と、同じ買い目の補正前確率")
                 st.dataframe(pd.DataFrame(status["comparison"]), hide_index=True)
-            st.caption("Jevの判断はコメントの解釈です。補正後確率の校正・精度改善は未検証です。")
+            st.caption("Jevの判断はコメント・展望の解釈です。補正後確率の校正・精度改善は未検証です。")

@@ -779,6 +779,8 @@ def render_prediction_tab() -> None:
         venue=selected, race_no=int(race_no), race_date=target_date,
         courses=course_overrides if course_overrides_valid else None,
     )
+    from app.jev_ui import render_jev_prediction_options, settings_revision
+    jev_settings = render_jev_prediction_options(selected, "community")
     submitted = st.button("予測する", disabled=not course_overrides_valid)
 
     if not submitted:
@@ -791,8 +793,6 @@ def render_prediction_tab() -> None:
             with st.spinner("共有データを確認しています..."):
                 ensure_shared_data(data_url, artifacts_url)
         with st.spinner("予測を実行しています..."):
-            from app.jev_ui import read_jev_settings, settings_revision
-            jev_settings = read_jev_settings()
             prediction = predict_today_cached(
                 config_path=default_config_path(),
                 venue=selected,

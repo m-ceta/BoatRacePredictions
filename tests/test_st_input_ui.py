@@ -23,12 +23,14 @@ st.json(list(values) if values is not None else [])
 ''').run()
     assert not app.exception
     explanation = app.info[0].value
-    assert "通常ST（標準値）とは" in explanation
-    assert "同じレース場での過去の平均ST" in explanation
-    assert "全場の過去平均ST" in explanation
-    assert "当日の実測値でも" in explanation
+    assert explanation == (
+        "平均STは、各選手の同じ場での過去最大15レースの平均値です。"
+        "データがなければ、全場の過去最大30レースの平均を使います。"
+    )
     assert [control.value for control in app.number_input] == [.16] * 6
     captions = [caption.value for caption in app.caption]
+    assert "1号艇の平均ST：0.16秒" in captions
+    assert all("通常ST" not in caption for caption in captions)
     assert "展示ST：0.15秒" in captions
     assert "展示ST：F0.02秒" in captions
     assert "展示ST：未発表・取得できません" in captions
@@ -36,7 +38,7 @@ st.json(list(values) if values is not None else [])
     assert not app.exception
     assert app.number_input[0].value == .13
     assert app.json[0].value == '[0.13, null, null, null, null, null]'
-    next(button for button in app.button if button.label == "すべて通常に戻す").click().run()
+    next(button for button in app.button if button.label == "すべて平均STに戻す").click().run()
     assert not app.exception
     assert [control.value for control in app.number_input] == [.16] * 6
 

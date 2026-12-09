@@ -809,6 +809,8 @@ def render_prediction_tab() -> None:
         venue=selected, race_no=int(race_no), race_date=target_date,
         courses=course_overrides if course_overrides_valid else None,
     )
+    from app.jev_ui import render_jev_prediction_options
+    jev_settings = render_jev_prediction_options(selected, "local")
     submitted = st.button("予測を実行", disabled=not course_overrides_valid)
 
     if not submitted:
@@ -817,14 +819,13 @@ def render_prediction_tab() -> None:
     try:
         load_cached_bundle.clear()
         with st.spinner("予測を実行しています..."):
-            from app.jev_ui import read_jev_settings
             prediction = predict_today(
                 venue=selected,
                 race_no=int(race_no),
                 config_path=config_path,
                 course_overrides=course_overrides,
                 st_overrides=st_adjustments,
-                jev_settings=read_jev_settings(),
+                jev_settings=jev_settings,
             )
     except Exception as exc:  # pragma: no cover
         st.error(f"予測に失敗しました: {exc}")

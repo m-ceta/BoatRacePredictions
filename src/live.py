@@ -374,7 +374,7 @@ def apply_st_adjustments(frame: pd.DataFrame, adjustments: Sequence[float]) -> p
     delta = pd.to_numeric(result["lane"], errors="coerce").map(dict(enumerate(values, 1)))
     result["start_timing"] = pd.to_numeric(result["start_timing"], errors="coerce") + delta
     if result["start_timing"].isna().any() or not result["start_timing"].between(0, 1).all():
-        raise ValueError("変更後のSTは0～1秒の範囲にしてください。通常STが欠損している場合は補正できません。")
+        raise ValueError("変更後のSTは0～1秒の範囲にしてください。平均STが欠損している場合は補正できません。")
     return add_race_relative_features(drop_race_relative_features(result, preserve_missing_sources=True))
 
 
