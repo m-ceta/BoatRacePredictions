@@ -1,16 +1,3 @@
-streamlit>=1.45.0
-pandas>=2.2.0
-numpy>=1.26.0
-pyarrow>=16.0.0
-pydantic>=2.7.0
-PyYAML>=6.0.1
-beautifulsoup4>=4.12.0
-requests>=2.32.0
-lhafile>=0.3.0
-catboost>=1.2.5
-lightgbm>=4.5.0
-xgboost>=2.1.0
-scikit-learn==1.6.1
-joblib>=1.4.0
-torch>=2.3.0
-pytorch-tabnet>=4.1.0
+# Streamlit Cloud selects this file beside the app entry point.
+# Keep dependencies in one place, including optional live prediction features.
+-r ../requirements.txt

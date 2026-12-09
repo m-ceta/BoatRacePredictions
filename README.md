@@ -241,6 +241,8 @@ Secretsがなければ同名の大文字環境変数 `JEV_ENABLED` / `JEV_API_KE
 `JEV_MODEL` / `JEV_STRENGTH` を参照します。キーはGitへ登録しないでください。
 既存環境は `python -m pip install -e .` でPDF抽出用の依存関係を更新します。
 Cloudではコードとrequirementsの更新後にRebootし、画面末尾の「Jev連携」を確認します。
+Cloudで使用される `app/requirements.txt` は、ルートの `requirements.txt` を参照します。
+依存パッケージを追加する際はルート側を更新してください。
 
 - 補正倍率は0.9～1.1に制限し、最後に120通りの合計が1になるよう再正規化します。最終確率の変化幅は再正規化にも依存します。
 - Jevの確信度はコメント解釈の確かさであり、勝率ではありません。不明・低確信の判定は中立とします。
