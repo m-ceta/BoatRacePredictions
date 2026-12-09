@@ -47,6 +47,53 @@ def test_extract_only_comment_column_and_match_all_six_registration_numbers():
     assert "IGNORE_TIPS" not in json.dumps(comments)
 
 
+def test_merged_boat_registration_and_name_cells_are_supported():
+    table = [["枠 登番 選手名", "選手\nコメント", "予想"]] + [
+        [f"{lane}\n{4000 + lane}\nname", "出足は\n良い", "IGNORE_TIPS"]
+        for lane in range(1, 7)
+    ]
+    assert jev.comments_from_tables([table], dict(zip(range(1, 7), range(4001, 4007)))) == {
+        lane: "出足は良い" for lane in range(1, 7)
+    }
+
+
+def test_header_and_details_can_be_split_into_separate_pdf_tables():
+    table = comment_table()
+    tables = [table[:1], table[1:4], table[4:]]
+    result = jev.comments_from_tables(tables, dict(zip(range(1, 7), range(4001, 4007))))
+    assert len(result) == 6
+
+
+def test_pdf_failure_diagnostics_distinguish_missing_headers_and_wrong_lineup():
+    expected = dict(zip(range(1, 7), range(4001, 4007)))
+    with pytest.raises(jev.JevUnavailable) as missing:
+        jev.comments_from_tables([], expected)
+    assert missing.value.diagnostics["comment_header_count"] == 0
+    assert "見出し" in str(missing.value)
+    table = comment_table()
+    table[1][2] = "4999"
+    with pytest.raises(jev.JevUnavailable) as mismatch:
+        jev.comments_from_tables([table], expected)
+    assert mismatch.value.diagnostics["matched_boats"] == 5
+    assert mismatch.value.diagnostics["closest_lineup"][1] == 4999
+    assert "最大5/6艇一致" in str(mismatch.value)
+
+
+def test_table_width_changes_do_not_reuse_the_wrong_comment_column():
+    table = comment_table()
+    # A different table layout is not enough evidence to infer a comment column.
+    changed = [row[:4] + ["IGNORE_TIPS", "", ""] for row in table[1:]]
+    with pytest.raises(jev.JevUnavailable):
+        jev.comments_from_tables([table[:1], changed], dict(zip(range(1, 7), range(4001, 4007))))
+
+
+def test_out_of_order_or_duplicate_boats_cannot_make_a_complete_lineup():
+    table = comment_table()
+    table.insert(3, table[2].copy())
+    with pytest.raises(jev.JevUnavailable):
+        jev.comments_from_tables([table], dict(zip(range(1, 7), range(4001, 4007))))
+
+
 @pytest.mark.parametrize("case", ["wrong_id", "ambiguous", "long_comment", "missing_header"])
 def test_ambiguous_or_untrusted_pdf_rows_are_not_used(case):
     table = comment_table()
@@ -270,9 +317,32 @@ def test_pdf_extractor_uses_only_tables_and_rejects_non_pdf(monkeypatch):
     import pdfplumber
     from contextlib import nullcontext
 
-    pdf = SimpleNamespace(pages=[SimpleNamespace(extract_tables=lambda: [comment_table()])])
+    clean_page = SimpleNamespace(extract_tables=lambda: [comment_table()])
+    pdf = SimpleNamespace(pages=[SimpleNamespace(dedupe_chars=lambda: clean_page)])
     monkeypatch.setattr(pdfplumber, "open", lambda data: nullcontext(pdf))
     result = jev.extract_pdf_comments(b"%PDF-fixture", dict(zip(range(1, 7), range(4001, 4007))))
     assert len(result) == 6
     with pytest.raises(jev.JevUnavailable):
         jev.extract_pdf_comments(b"<html>forbidden</html>", {})
+
+
+def test_pdf_overprinted_bold_headers_are_deduplicated_before_table_extraction(monkeypatch):
+    import pdfplumber
+    from contextlib import nullcontext
+
+    raw_table = comment_table()
+    raw_table[0][4] = "選選手手ココメメンントト"
+    clean_table = comment_table()
+    # Legitimately repeated comment text must remain unchanged.
+    clean_table[1][4] = "いい足。まだまだ調整する。"
+    calls = []
+
+    def deduplicate():
+        calls.append("deduplicate")
+        return SimpleNamespace(extract_tables=lambda: [clean_table])
+
+    page = SimpleNamespace(extract_tables=lambda: [raw_table], dedupe_chars=deduplicate)
+    monkeypatch.setattr(pdfplumber, "open", lambda _: nullcontext(SimpleNamespace(pages=[page])))
+    result = jev.extract_pdf_comments(b"%PDF-fixture", dict(zip(range(1, 7), range(4001, 4007))))
+    assert calls == ["deduplicate"]
+    assert result[1] == "いい足。まだまだ調整する。"

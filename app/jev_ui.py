@@ -67,6 +67,22 @@ def render_jev_footer():
                 st.caption("保存済みの判定を再利用（今回のJev API呼び出しなし）")
             if status.get("pdf_url"):
                 st.link_button("参照した丸亀公式PDF", status["pdf_url"])
+            diagnostics = status.get("diagnostics")
+            if diagnostics:
+                st.caption(
+                    f"PDF抽出：表{diagnostics['table_count']}件 / "
+                    f"コメント見出し{diagnostics['comment_header_count']}件 / "
+                    f"艇明細{diagnostics['identified_rows']}行 / "
+                    f"6艇組{diagnostics['complete_lineups']}件 / "
+                    f"完全一致{diagnostics['exact_matches']}件"
+                )
+                expected = diagnostics["expected_lineup"]
+                closest = diagnostics["closest_lineup"]
+                st.dataframe(pd.DataFrame([
+                    {"艇番": lane, "出走表の登録番号": expected.get(lane, expected.get(str(lane))),
+                     "PDF候補の登録番号": closest.get(lane, closest.get(str(lane)))}
+                    for lane in range(1, 7)
+                ]), hide_index=True)
             if status.get("ratings"):
                 labels = {"turn": "出足・回り足", "stretch": "伸び", "start": "起こし・ST"}
                 rows = [{"艇番": lane, **{

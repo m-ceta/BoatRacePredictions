@@ -44,7 +44,9 @@ class JevSettings:
 
 
 class JevUnavailable(ValueError):
-    pass
+    def __init__(self, message, diagnostics=None):
+        super().__init__(message)
+        self.diagnostics = diagnostics
 
 
 def _clean(value):
@@ -54,42 +56,71 @@ def _clean(value):
 def comments_from_tables(tables, expected: dict[int, int]) -> dict[int, str]:
     """Use only the identified comment column; never include tips or forecasts."""
     matches = []
+    lineups = []
+    rows, ids = {}, {}
+    schema = None
+    header_count = 0
+    identified_rows = 0
+    invalid_block = False
+
+    def finish_block():
+        if not invalid_block and set(ids) == set(range(1, 7)):
+            lineups.append(ids.copy())
+            if ids == expected:
+                matches.append(rows.copy())
+
     for table in tables:
-        header = None
-        comment_index = None
-        rows = {}
-        ids = {}
-        for row in table:
+        for row in table or []:
             cells = [_clean(cell) for cell in row]
+            headers = []
             for idx, cell in enumerate(cells):
                 if "選手コメント" in re.sub(r"\s+", "", cell):
-                    header, comment_index = cells, idx
-            if header is None or comment_index is None or len(cells) <= comment_index:
+                    headers.append(idx)
+            if headers:
+                header_count += len(headers)
+                # Side-by-side race tables require geometry; never guess a column.
+                schema = (len(cells), headers[0]) if len(headers) == 1 else None
                 continue
-            # Registration is four digits; rates, boat numbers and ST are not.
-            registrations = [
-                (idx, int(cell)) for idx, cell in enumerate(cells[:comment_index])
-                if re.fullmatch(r"\d{4}", cell)
-            ]
-            if len(registrations) != 1:
+            if schema is None or len(cells) != schema[0]:
                 continue
-            reg_index, registration = registrations[0]
-            lanes = [int(cell) for cell in cells[:reg_index] if re.fullmatch(r"[1-6]", cell)]
-            if len(lanes) != 1:
+            comment_index = schema[1]
+            # PDF tables can merge boat number, registration and name into one cell.
+            # Require adjacent boat/registration tokens, before the comment column.
+            identities = re.findall(
+                r"(?:^|\s)([1-6])\s+(\d{4})(?=$|\s|[ぁ-んァ-ヶ一-龯])",
+                " ".join(cells[:comment_index]),
+            )
+            if len(identities) != 1:
                 continue
-            lane = lanes[0]
-            if lane == 1 and rows:
-                if ids == expected:
-                    matches.append(rows)
+            lane, registration = map(int, identities[0])
+            identified_rows += 1
+            if lane == 1:
+                finish_block()
                 rows, ids = {}, {}
-            if lane in ids:
-                raise JevUnavailable("PDFの艇番が重複しています")
+                invalid_block = False
+            if lane != len(ids) + 1:
+                invalid_block = True
             ids[lane] = registration
             rows[lane] = cells[comment_index].replace("\n", "")
-        if ids == expected:
-            matches.append(rows)
+    finish_block()
+    closest = max(lineups, key=lambda lineup: sum(lineup.get(k) == v for k, v in expected.items()), default={})
+    matched_boats = sum(closest.get(k) == v for k, v in expected.items())
+    diagnostics = {
+        "table_count": len(tables), "comment_header_count": header_count,
+        "identified_rows": identified_rows, "complete_lineups": len(lineups),
+        "exact_matches": len(matches), "matched_boats": matched_boats,
+        "expected_lineup": expected, "closest_lineup": closest,
+    }
     if len(matches) != 1 or set(matches[0]) != set(range(1, 7)):
-        raise JevUnavailable("PDFの6艇の登録番号・艇番を一意に照合できません")
+        if not header_count:
+            reason = "PDFの選手コメント見出しを抽出できません"
+        elif not lineups:
+            reason = "PDFから6艇の明細を抽出できません"
+        elif not matches:
+            reason = f"出走表とPDFの登録番号・艇番が一致しません（最大{matched_boats}/6艇一致）"
+        else:
+            reason = "PDF内に同じ6艇が複数あり、対象レースを一意に照合できません"
+        raise JevUnavailable(reason, diagnostics)
     if any(len(text) > 1200 for text in matches[0].values()):
         raise JevUnavailable("コメント列の抽出範囲が想定外です")
     if not any(len(text) >= 3 for text in matches[0].values()):
@@ -105,7 +136,9 @@ def extract_pdf_comments(data: bytes, expected: dict[int, int]) -> dict[int, str
     with pdfplumber.open(BytesIO(data)) as pdf:
         if len(pdf.pages) > 10:
             raise JevUnavailable("PDFのページ数が想定外です")
-        tables = [table for page in pdf.pages for table in page.extract_tables()]
+        # Simulated bold text is drawn twice at nearly identical coordinates.
+        # Deduplicate glyphs, not repeated letters in legitimate player comments.
+        tables = [table for page in pdf.pages for table in page.dedupe_chars().extract_tables()]
     return comments_from_tables(tables, expected)
 
 
@@ -264,6 +297,7 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
         with _LOCK:
             data, url = _download_pdf(race_date, settings.cache_dir)
             pdf_hash = sha256(data).hexdigest()
+            status.update(pdf_url=url, pdf_hash=pdf_hash)
             comments = extract_pdf_comments(data, expected)
             ratings, cached, model = judge_comments(comments, settings, pdf_hash, expected)
         corrected = correct_probabilities(frame, ratings, settings.strength)
@@ -275,7 +309,10 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
                       prompt_version=PROMPT_VERSION, ratings=ratings)
         return (corrected if changed else frame), status
     except JevUnavailable as exc:
-        return frame, {**status, "state": "skipped", "message": str(exc)}
+        return frame, {
+            **status, "state": "skipped", "message": str(exc),
+            "diagnostics": exc.diagnostics,
+        }
     except ModuleNotFoundError as exc:
         # Module names are safe diagnostics; never expose arbitrary exception bodies.
         module = exc.name if exc.name in {
