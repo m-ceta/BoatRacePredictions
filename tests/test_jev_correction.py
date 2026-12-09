@@ -168,6 +168,23 @@ def test_provider_request_cache_and_daily_limit(monkeypatch, tmp_path):
     assert len(posts) == 1
 
 
+def test_missing_pdf_dependency_is_identified_without_exposing_exception_body(monkeypatch):
+    monkeypatch.setattr(jev, "_download_pdf", lambda *a: (b"%PDF-test", "source"))
+
+    def missing(*args):
+        raise ModuleNotFoundError("hidden-secret", name="pdfplumber")
+
+    monkeypatch.setattr(jev, "extract_pdf_comments", missing)
+    original = candidates()
+    result, status = jev.apply_jev_correction(
+        original, entries(), "15", date(2026, 12, 9),
+        jev.JevSettings(enabled=True, api_key="hidden-secret"))
+    assert result is original
+    assert status["state"] == "missing_dependency"
+    assert "pdfplumber" in status["message"]
+    assert "hidden-secret" not in json.dumps(status)
+
+
 def test_ui_settings_prefer_secrets_and_do_not_expose_key(monkeypatch):
     from app import jev_ui
     monkeypatch.setenv("JEV_API_KEY", "environment-secret")

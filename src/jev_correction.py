@@ -276,6 +276,18 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
         return (corrected if changed else frame), status
     except JevUnavailable as exc:
         return frame, {**status, "state": "skipped", "message": str(exc)}
+    except ModuleNotFoundError as exc:
+        # Module names are safe diagnostics; never expose arbitrary exception bodies.
+        module = exc.name if exc.name in {
+            "pdfplumber", "pdfminer", "PIL", "pypdfium2", "cryptography", "cffi",
+        } else "不明"
+        return frame, {
+            **status, "state": "missing_dependency",
+            "message": (
+                f"必要なモジュールが不足（{module}）。依存関係を更新し、"
+                "アプリを再起動してください（通常予測を使用）"
+            ),
+        }
     except Exception as exc:
         # Never display provider bodies, exception strings, credentials, or headers.
         return frame, {**status, "state": "error", "message": f"補正見送り（{type(exc).__name__}・通常予測を使用）"}
