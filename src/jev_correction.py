@@ -364,7 +364,21 @@ def _race_context(race_entries, venue, day, expected, settings, status, deadline
         if "racer_name" in race_entries:
             names = dict(zip(race_entries.lane.astype(int), race_entries.racer_name.fillna("").astype(str)))
         supplement_venue(context, day, venue, race_no, expected, names, use_forecast, settings.strength > 0)
+        if context.sources:
+            status["venue_source_status"] = (
+                f"場別サイト（{venue}）：選手コメント{len(context.comments)}/6艇・"
+                + ("展望あり" if context.outlook else "展望なし")
+            )
+        elif context.checked:
+            status["venue_source_status"] = f"場別サイト（{venue}）：確認済み・利用できる情報なし"
+        else:
+            status["venue_source_status"] = f"場別サイト（{venue}）：有効な補正に対応する情報源なし"
         _require_open(day, deadline)
+    else:
+        status["venue_source_status"] = (
+            f"場別サイト（{venue}）：対象外のため未取得。全国公式のみ確認しました。"
+            "Secrets の jev_local_venues を確認してください。"
+        )
     supplement_official(context, day, venue, race_no, expected, use_forecast, settings.strength > 0)
     _require_open(day, deadline)
     context.comments = {lane: text for lane, text in context.comments.items() if text and settings.strength}

@@ -243,14 +243,14 @@ BOAT RACE公式のピットレポートと推奨レース展望のうち、対�
 続く候補などを小幅に加点します。展望部分の初期強度は0.08で、コメント補正との合算後も
 倍率0.9～1.1の上限を維持します。取得・判断不能時は展望を使わず、その理由を表示します。
 
-Streamlit CloudのSecretsに以下を設定してください（デフォルトは無効）。
+Streamlit CloudのSecretsのトップレベル（最初の `[セクション名]` より上）に以下を設定してください（デフォルトは無効）。
 
 ```toml
 jev_enabled = true
 jev_api_key = "YOUR_API_KEY"
 jev_model = "jev-1.14.0"
 jev_strength = 0.10
-jev_local_venues = []
+jev_local_venues = [] # 空の場合は全国公式と丸亀PDFのみ
 ```
 
 丸亀以外の場別サイトは初期状態では無効です。自動取得と外部AI送信の利用条件を確認し、
@@ -262,7 +262,9 @@ jev_local_venues = []
 Secretsがなければ同名の大文字環境変数 `JEV_ENABLED` / `JEV_API_KEY` /
 `JEV_MODEL` / `JEV_STRENGTH` を参照します。キーはGitへ登録しないでください。
 既存環境は `python -m pip install -e .` でPDF抽出用の依存関係を更新します。
-Cloudではコードとrequirementsの更新後にRebootし、画面末尾の「Jev連携」を確認します。
+CloudではコードとSecretsの更新後にRebootし、画面末尾の「追加の場別サイト」の件数を確認します。
+`"all"` の場合は21場です。0場なら設定が読み込まれていないか、空または無効な指定です。
+「外部予測」をYesにすると、選択した場の取得設定も確認できます。
 Cloudで使用される `app/requirements.txt` は、ルートの `requirements.txt` を参照します。
 依存パッケージを追加する際はルート側を更新してください。
 

@@ -6,6 +6,7 @@ from io import BytesIO
 import re
 import time
 import unicodedata
+from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
@@ -355,7 +356,7 @@ def _pdf_data(url, bucket):
                     tables.extend(_page_tables(clean.crop((left, 0, left + page.width / 2, page.height))))
             else:
                 tables.extend(_page_tables(clean))
-            pages.append(clean.extract_text() or "")
+            pages.append(clean.extract_text(use_text_flow=True) if "boatrace-tokoname.jp" in url else clean.extract_text() or "")
             page.close()
     return tables, "\n".join(pages)
 
@@ -367,6 +368,63 @@ def _html(url, bucket):
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("cp932")
+
+
+def _tokoname_url(base_url, bucket, context):
+    index_url = "https://www.boatrace-tokoname.jp/modules/raceinfo/?page=index_pdf"
+    context.checked["常滑・予想紙一覧"] = index_url
+    try:
+        soup = BeautifulSoup(_html(index_url, bucket), "html.parser")
+    except (ValueError, OSError) as exc:
+        context.notices.append("常滑・予想紙一覧：" + fetch_failure(exc) + "。日付指定のPDFを確認します")
+        return base_url
+    for link in soup.select("a[href]"):
+        target = urljoin(index_url, link["href"])
+        if re.fullmatch(re.escape(base_url) + r"\?[pd]=\d{14}", target):
+            return target
+    return base_url
+
+
+def _tokoname_text(text, expected, names):
+    """Read the vertical text layout only when each registration starts a separate block."""
+    lines = "\n".join(_normalize(line) for line in text.splitlines())
+    starts = list(re.finditer(
+        r"(?m)^[◎○◯△▲×★X ]*(?:([1-6]) +)?(\d{4}) *\([一-龯]{2,4}\)\s+([^\n]{2,18}?) +[AB][12] ", lines
+    ))
+    ordered = [expected[lane] for lane in range(1, 7)]
+    matches = [index for index in range(len(starts) - 5)
+               if [int(match[2]) for match in starts[index:index + 6]] == ordered]
+    if len(matches) != 1:
+        return RaceContext()
+    start = matches[0]
+    header = lines[:starts[start].start()].split("前日予想")[-1]
+    if "選手コメント" not in _compact(header):
+        return RaceContext()
+    block = starts[start:start + 6]
+    if any(entry[1] and int(entry[1]) != lane for lane, entry in enumerate(block, 1)):
+        return RaceContext()
+    roster = {lane: entry[3] for lane, entry in enumerate(block, 1)}
+    if names and not _same_names(roster, names):
+        return RaceContext()
+    result = RaceContext()
+    for lane, entry in enumerate(block, 1):
+        stop = starts[start + lane].start() if start + lane < len(starts) else len(lines)
+        body = lines[entry.end():stop]
+        if lane == 6:
+            body, delimiter, forecast = body.partition("前日予想")
+            if not delimiter:
+                continue
+            article = forecast.split("記者印")[0].strip().splitlines()
+            if article and re.search(r"[ぁ-ん]", article[-1]):
+                result.outlook = _outlook(article[-1], roster)
+            body = re.sub(r"(?m)^[1-6]{2,4}/[1-6]{2,4}\s*$", "", body)
+        elif "前日予想" in body or "選手コメント" in body:
+            return RaceContext()
+        comment = re.sub(r"^[\d\s./FL×◎○△▲ー-]+", "", body)
+        comment = re.sub(r"[\s\d×◎○△▲]+$", "", comment).replace("\n", "")
+        if re.search("[ぁ-ん]", comment) and _prose(comment):
+            result.comments[lane] = comment
+    return result
 
 
 def _omura_comments(html, expected):
@@ -402,7 +460,10 @@ def _venue_pdf(url, day, venue, expected, names):
         result = parse_venue_tables(_mikuni_tables(text), expected, names)
         if result.comments:
             return result
-    return parse_venue_tables(tables, expected, names, separate_comments=venue in {"07", "18"})
+    result = parse_venue_tables(tables, expected, names, separate_comments=venue in {"07", "18"})
+    if venue == "08" and not result.comments and not result.outlook:
+        return _tokoname_text(text, expected, names)
+    return result
 
 
 def supplement_venue(context, day, venue, race_no, expected, names, use_forecast, use_comments):
@@ -414,6 +475,8 @@ def supplement_venue(context, day, venue, race_no, expected, names, use_forecast
         if (not use_comments or context.comments) and (not use_forecast or context.outlook):
             break
         url = "https://" + sources[venue].format(day=day.strftime("%Y%m%d"), race=race_no, first=first, last=first + 1)
+        if venue == "08":
+            url = _tokoname_url(url, bucket, context)
         context.checked[label] = url
         try:
             if sources is _PDF:
@@ -436,7 +499,9 @@ def supplement_venue(context, day, venue, race_no, expected, names, use_forecast
             context.outlook = result.outlook
             context.sources[label] = url
         if label not in context.sources:
-            context.notices.append(label + "：対象レースの6艇と利用できる記事を確認できません")
+            reason = ("PDF取得済み。対象の6艇と記事を照合できません" if sources is _PDF
+                      else "ページ取得済み。対象日・出走者・掲載記事を確認できません")
+            context.notices.append(label + "：" + reason)
 
 
 def _supplement_omura(context, html, day, expected, names, bucket):

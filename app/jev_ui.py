@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit as st
 
 from src.jev_correction import JevSettings
-from src.jev_venues import local_venue_codes
+from src.jev_venues import INDIVIDUAL_ONLY, local_venue_codes
 
 
 def read_jev_settings():
@@ -58,9 +58,12 @@ def render_jev_prediction_options(venue, key_prefix, race_date, race_no):
         if str(venue) == "15":
             st.caption("丸亀では公式の前日予想紙を優先します。")
         elif str(venue) in settings.local_venues:
-            st.caption("この場の予想記事・選手コメントを優先し、不足する情報は全国公式で確認します。")
+            st.caption(f"場別サイト（{venue}）：有効。場の予想記事・選手コメントを優先し、不足する情報は全国公式で確認します。")
         else:
-            st.caption("全国公式のみを確認します。場別サイトは未設定です（Secrets：jev_local_venues）。")
+            reason = ('一括指定 "all" の対象外です。利用許諾を得た場合のみ個別指定してください。'
+                      if str(venue) in INDIVIDUAL_ONLY else "この場が取得対象に含まれていません。")
+            st.warning(f"場別サイト（{venue}）：無効。全国公式のみを確認します。{reason}")
+            st.caption(f'Secretsの先頭（[セクション名] より上）での個別指定例：jev_local_venues = ["{venue}"]')
         st.caption("対象レースの情報がなければJevを呼び出さず、通常予測を表示します。")
         if not settings.enabled:
             st.warning("Jev連携が無効です。Secretsの jev_enabled を有効にしてください。今回は通常予測になります。")
@@ -87,15 +90,19 @@ def record_jev_result(prediction):
 
 def render_jev_footer():
     settings = read_jev_settings()
-    configured = "無効" if not settings.enabled else ("有効（全24場・掲載時のみ）" if settings.api_key else "有効・キー未設定")
+    configured = "無効" if not settings.enabled else ("有効" if settings.api_key else "有効・キー未設定")
     status = st.session_state.get("jev_last_result")
     _, corner = st.columns([2, 3])
     with corner:
         st.caption(f"Jev連携：{configured}")
+        if settings.enabled and settings.api_key:
+            st.caption(f"全国公式：24場 ／ 丸亀予想紙：有効 ／ 追加の場別サイト：{len(settings.local_venues)}場")
         if not status:
             st.caption("補正状況：未実行")
             return
         st.caption(f"直近の予測：{status['race']} ／ {status.get('message', '未実行')}")
+        if status.get("venue_source_status"):
+            st.caption(status["venue_source_status"])
         for notice in status.get("notices", []):
             st.caption(notice)
         with st.expander("Jev補正の詳細", expanded=False):

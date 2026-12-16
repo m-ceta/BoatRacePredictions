@@ -198,3 +198,59 @@ def test_secrets_and_cache_revision(monkeypatch):
     settings = jev_ui.read_jev_settings()
     assert settings.local_venues == ("08", "23")
     assert jev_ui.settings_revision(settings) != jev_ui.settings_revision(jev.JevSettings())
+
+
+def tokoname_text():
+    rows = [f"{number} (福岡)\n{NAMES[lane]} A1 .17 6.15\n１/５ ４/２ 伸びは良い。\n9"
+            for lane, number in IDS.items()]
+    return "選手コメント\n12:12\n" + "\n".join(rows) + "\n123/456\n前日予想\n3連単\n1-2-3\n山田が逃げる。 記者印 枠"
+
+
+def test_tokoname_text_requires_exact_order():
+    article = tokoname_text()
+    result = venues._tokoname_text(article, IDS, NAMES)
+    assert result.comments == dict.fromkeys(IDS, "伸びは良い。")
+    assert result.outlook == "1号艇が逃げる。"
+    for invalid in [article.replace("4003", "4010"), article.replace("4003", "2 4003"),
+                    article.replace("山田", "上田"), article + "\n" + article]:
+        assert venues._tokoname_text(invalid, IDS, NAMES) == RaceContext()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_tokoname_settings_through_jev(monkeypatch, enabled):
+    from app import jev_ui
+    secrets = {"jev_enabled": True, "jev_api_key": "dummy"}
+    if enabled:
+        secrets["jev_local_venues"] = "all"
+    monkeypatch.setattr(jev_ui.st, "secrets", secrets)
+    monkeypatch.setattr(jev, "current_jst_datetime", lambda: datetime(2026, 12, 16, 11))
+    monkeypatch.setattr(jev, "supplement_official", lambda *args: None)
+    calls = []
+    pdf = "https://www.boatrace-tokoname.jp/uploads/cdn/pdf/z_yosou/20261216.pdf?p=20261216080202"
+
+    def index(url, bucket):
+        calls.append("index")
+        return f'<a href="https://example.org/{pdf}">PDF</a><a href="{pdf}">前日予想</a>'
+
+    def download(url, bucket):
+        calls.append(url)
+        return [], tokoname_text()
+
+    def judge(comments, *args, **kwargs):
+        calls.append(len(comments))
+        return {"boat1_turn": 1.0}, False, "mock"
+
+    monkeypatch.setattr(venues, "_html", index)
+    monkeypatch.setattr(venues, "_pdf_data", download)
+    monkeypatch.setattr(jev, "judge_comments", judge)
+    entries = pd.DataFrame({"lane": list(IDS), "racer_id": list(IDS.values()), "race_no": 5,
+                            "racer_name": list(NAMES.values())})
+    frame = pd.DataFrame({"trifecta": ["-".join(map(str, ticket)) for ticket in permutations(IDS, 3)],
+                          "adjusted_probability": 1 / 120})
+    _, status = jev.apply_jev_correction(frame, entries, "08", DAY, jev_ui.read_jev_settings(), time(12, 12))
+    if enabled:
+        assert calls == ["index", pdf, 6] and status["applied"]
+        assert "6/6" in status["venue_source_status"]
+    else:
+        assert not calls and not status["applied"]
+        assert "jev_local_venues" in status["venue_source_status"]
