@@ -809,7 +809,7 @@ def render_prediction_tab() -> None:
         venue=selected, race_no=int(race_no), race_date=target_date,
         courses=course_overrides if course_overrides_valid else None,
     )
-    from app.jev_ui import render_jev_prediction_options
+    from app.jev_ui import prediction_matches_selection, render_jev_prediction_options
     jev_settings = render_jev_prediction_options(selected, "local", target_date, race_no)
     submitted = st.button("予測を実行", disabled=not course_overrides_valid)
 
@@ -822,6 +822,7 @@ def render_prediction_tab() -> None:
             prediction = predict_today(
                 venue=selected,
                 race_no=int(race_no),
+                race_date=target_date,
                 config_path=config_path,
                 course_overrides=course_overrides,
                 st_overrides=st_adjustments,
@@ -831,7 +832,9 @@ def render_prediction_tab() -> None:
         st.error(f"予測に失敗しました: {exc}")
         return
 
-    st.success("予測が完了しました。")
+    if not prediction_matches_selection(prediction, target_date, selected, race_no):
+        return
+    st.success(f"{selected}・{race_no}Rの予測が完了しました。")
     from app.jev_ui import record_jev_result
     record_jev_result(prediction)
     render_st_comparison(prediction)

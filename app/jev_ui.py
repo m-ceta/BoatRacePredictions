@@ -9,6 +9,7 @@ import streamlit as st
 
 from src.jev_correction import JevSettings
 from src.jev_venues import INDIVIDUAL_ONLY, local_venue_codes
+from src.venue_strength import MEASUREMENTS
 
 
 def read_jev_settings():
@@ -48,14 +49,18 @@ def render_jev_prediction_options(venue, key_prefix, race_date, race_no):
     settings = read_jev_settings()
     if str(venue) not in {f"{number:02}" for number in range(1, 25)}:
         return replace(settings, enabled=False, use_forecast=False)
+    numeric = str(venue) in MEASUREMENTS and str(venue) in settings.local_venues
     selection = st.radio(
         "外部予測を利用しますか？", ["No", "Yes"], index=0,
         horizontal=True, key=f"{key_prefix}_{venue}_external_prediction",
-        help="No：通常予測。Yes：対象レースの公式コメントや展望をJevで分析し、三連単を小幅補正します。",
+        help="No：通常予測。Yes：対象レースの外部情報で三連単を小幅補正します。",
     )
     use_external = selection == "Yes"
     if use_external:
-        if str(venue) == "15":
+        if numeric:
+            source = "徳山の一周・まわり足タイム" if str(venue) == "18" else "大村のモーター台帳（直近最大3節）"
+            st.caption(f"{source}で機力を比較します。Jevには送信せず、6艇分そろわなければ通常予測です。")
+        elif str(venue) == "15":
             st.caption("丸亀では公式の前日予想紙を優先します。")
         elif str(venue) in settings.local_venues:
             st.caption(f"場別サイト（{venue}）：有効。場の予想記事・選手コメントを優先し、不足する情報は全国公式で確認します。")
@@ -64,12 +69,21 @@ def render_jev_prediction_options(venue, key_prefix, race_date, race_no):
                       if str(venue) in INDIVIDUAL_ONLY else "この場が取得対象に含まれていません。")
             st.warning(f"場別サイト（{venue}）：無効。全国公式のみを確認します。{reason}")
             st.caption(f'Secretsの先頭（[セクション名] より上）での個別指定例：jev_local_venues = ["{venue}"]')
-        st.caption("対象レースの情報がなければJevを呼び出さず、通常予測を表示します。")
+        if not numeric:
+            st.caption("対象レースの情報がなければJevを呼び出さず、通常予測を表示します。")
         if not settings.enabled:
             st.warning("Jev連携が無効です。Secretsの jev_enabled を有効にしてください。今回は通常予測になります。")
-        elif not settings.api_key:
+        elif not numeric and not settings.api_key:
             st.warning("Jev APIキーが未設定です。今回は通常予測になります。")
     return replace(settings, enabled=settings.enabled and use_external, use_forecast=use_external)
+
+
+def prediction_matches_selection(prediction, race_date, venue, race_no):
+    if (prediction.race_date, prediction.venue_code, prediction.race_no) == (race_date, venue, int(race_no)):
+        return True
+    st.session_state.pop("jev_last_result", None)
+    st.error(f"選択中の{venue}・{race_no}Rと予測結果の対象が異なります。レースを確認して再度予測してください。")
+    return False
 
 
 def record_jev_result(prediction):
@@ -95,8 +109,9 @@ def render_jev_footer():
     _, corner = st.columns([2, 3])
     with corner:
         st.caption(f"Jev連携：{configured}")
-        if settings.enabled and settings.api_key:
-            st.caption(f"全国公式：24場 ／ 丸亀予想紙：有効 ／ 追加の場別サイト：{len(settings.local_venues)}場")
+        if settings.enabled:
+            st.caption(f"全国公式：24場 ／ 丸亀予想紙：有効 ／ 追加の場別サイト：{len(settings.local_venues)}場"
+                       f"（うち数値補正：{len(set(settings.local_venues) & MEASUREMENTS.keys())}場）")
         if not status:
             st.caption("補正状況：未実行")
             return
@@ -105,7 +120,7 @@ def render_jev_footer():
             st.caption(status["venue_source_status"])
         for notice in status.get("notices", []):
             st.caption(notice)
-        with st.expander("Jev補正の詳細", expanded=False):
+        with st.expander("機力補正の詳細" if status.get("numeric") else "Jev補正の詳細", expanded=False):
             st.write(status.get("message", ""))
             if status.get("cached"):
                 st.caption("保存済みの判定を再利用（今回のJev API呼び出しなし）")
@@ -116,6 +131,10 @@ def render_jev_footer():
                     st.link_button(f"{label}の掲載状況を確認", url)
             if "comment_count" in status:
                 st.caption(f"選手コメント：{status['comment_count']}/6艇")
+            if status.get("strength_scores"):
+                st.caption("プラスは上方、マイナスは下方への補正材料です。的中確率ではありません。")
+                st.dataframe(pd.DataFrame([{"艇番": lane, "機力指標": round(score, 3)}
+                                           for lane, score in sorted(status["strength_scores"].items())]), hide_index=True)
             if status.get("forecast_requested"):
                 st.caption("展望補正：" + ("適用" if status.get("forecast_applied") else "見送り"))
                 if status.get("forecast_skip_reason"):
@@ -160,4 +179,4 @@ def render_jev_footer():
             if status.get("comparison"):
                 st.caption("補正後の上位20候補と、同じ買い目の補正前確率")
                 st.dataframe(pd.DataFrame(status["comparison"]), hide_index=True)
-            st.caption("Jevの判断はコメント・展望の解釈です。補正後確率の校正・精度改善は未検証です。")
+            st.caption("補正後確率の校正・精度改善は未検証です。")

@@ -22,6 +22,7 @@ import requests
 from src.jev_official import RaceContext, supplement_official
 from src.jev_venues import local_venue_codes, supplement_venue
 from src.today_schedule import current_jst_datetime
+from src.venue_strength import MEASUREMENTS, measure
 
 PROMPT_VERSION = "official-comments-outlook-3"
 _LOCK = threading.Lock()
@@ -300,7 +301,7 @@ def judge_comments(comments, settings, source_hash, expected, outlook=""):
     return ratings, False, payload.get("model", settings.model)
 
 
-def correct_probabilities(frame, ratings, strength, forecast_rules=None, forecast_strength=0.08):
+def correct_probabilities(frame, ratings, strength, forecast_rules=None, forecast_strength=0.08, *, machinery=None):
     result = frame.copy()
     tickets = result.trifecta.astype(str).str.split("-").map(lambda values: tuple(map(int, values)))
     if len(tickets) != 120 or set(tickets) != set(itertools.permutations(range(1, 7), 3)):
@@ -316,6 +317,9 @@ def correct_probabilities(frame, ratings, strength, forecast_rules=None, forecas
     ])
     from src.jev_outlook import outlook_ticket_scores
     forecast_scores = outlook_ticket_scores(tickets.tolist(), forecast_rules)
+    if machinery is not None:
+        scores = np.asarray([sum(w * machinery[boat] for w, boat in zip((.5, .3, .2), ticket))
+                             for ticket in tickets])
     factors = np.clip(np.exp(strength * scores + forecast_strength * forecast_scores), .9, 1.1)
     corrected = probabilities * factors
     corrected /= corrected.sum()
@@ -404,17 +408,35 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
             return frame, status
         if venue_code not in {f"{number:02}" for number in range(1, 25)} or "race_no" not in race_entries:
             return frame, {**status, "state": "not_applicable", "message": "場・レース番号を確認できません"}
-        if not settings.api_key:
+        numeric = venue_code in MEASUREMENTS and venue_code in settings.local_venues
+        if not numeric and not settings.api_key:
             return frame, {**status, "state": "missing_key", "message": "有効・APIキー未設定（通常予測）"}
         if not math.isfinite(settings.strength) or not 0 <= settings.strength <= .3:
             raise JevUnavailable("補正強度の設定が不正です")
         if not math.isfinite(settings.forecast_strength) or not 0 <= settings.forecast_strength <= .3:
             raise JevUnavailable("展望補正強度の設定が不正です")
-        if settings.strength == 0 and (not settings.use_forecast or settings.forecast_strength == 0):
+        if settings.strength == 0 and (numeric or not settings.use_forecast or settings.forecast_strength == 0):
             return frame, {**status, "state": "neutral", "message": "有効・補正強度0（通常予測）"}
         expected = dict(zip(race_entries.lane.astype(int), race_entries.racer_id.astype(int)))
         if len(race_entries) != 6 or set(expected) != set(range(1, 7)) or len(set(expected.values())) != 6:
             raise JevUnavailable("6艇の出走者を照合できません")
+        if numeric:
+            label = MEASUREMENTS[venue_code][0]
+            status.update(numeric=True, forecast_requested=False)
+            _require_open(race_date, deadline)
+            try:
+                machinery = measure(venue_code, race_entries, race_date, expected, status)
+            except requests.RequestException as exc:
+                raise JevUnavailable(f"{label}：通信失敗（通常予測）") from exc
+            except (ValueError, AttributeError, IndexError, KeyError, TypeError) as exc:
+                raise JevUnavailable(f"{label}：6艇分の有効なデータなし・照合不可（通常予測）") from exc
+            _require_open(race_date, deadline)
+            corrected = correct_probabilities(frame, {}, min(settings.strength, .05), machinery=machinery)
+            changed = not np.allclose(corrected.adjusted_probability, corrected.v1_adjusted_probability,
+                                      rtol=1e-10, atol=1e-12)
+            status.update(state="applied" if changed else "neutral", applied=changed,
+                          message=label + ("で機力補正（Jev未使用）" if changed else "：補正不要（通常予測）"))
+            return (corrected if changed else frame), status
         with _LOCK:
             context, source_hash = _race_context(
                 race_entries, venue_code, race_date, expected, settings, status, deadline,

@@ -177,10 +177,12 @@ def parse_recommended_outlook(html, day, venue, race_no, expected, notices=None)
     return mark_boats(text, names) or missing("本文の選手名を艇番に対応できません")
 
 
-def download_public(url, limit_mb, referer=None):
+def download_public(url, limit_mb, referer=None, *, ajax=False):
     headers = {"Accept-Language": "ja,en;q=0.8"}
     if referer:
         headers["Referer"] = referer
+    if ajax:
+        headers["X-Requested-With"] = "XMLHttpRequest"
     with requests.get(url, headers=headers, stream=True, timeout=(5, 12), allow_redirects=False) as response:
         if response.status_code != 200:
             raise requests.HTTPError(response=response)
@@ -214,6 +216,17 @@ def fetch_failure(exc):
     if isinstance(exc, requests.RequestException):
         return "接続失敗"
     return "公式エラー画面または未対応の形式"
+
+
+def official_lineup_names(context, day, venue, race_no, expected):
+    url = f"https://www.boatrace.jp/owpc/pc/race/raceindex?hd={day:%Y%m%d}&jcd={venue}"
+    context.checked["全国公式・出走者照合"] = url
+    try:
+        html = _official_html(url, int(time.time() // 60))
+    except (requests.RequestException, ValueError) as exc:
+        context.notices.append("全国公式・出走者照合：" + fetch_failure(exc))
+        return {}
+    return _lineup_names(BeautifulSoup(html, "html.parser"), day, venue, race_no, expected)
 
 
 def supplement_official(context: RaceContext, day: date, venue: str, race_no: int, expected, use_forecast, use_comments):
