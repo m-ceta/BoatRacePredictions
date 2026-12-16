@@ -20,6 +20,7 @@ import pandas as pd
 import requests
 
 from src.jev_official import RaceContext, supplement_official
+from src.jev_venues import local_venue_codes, supplement_venue
 from src.today_schedule import current_jst_datetime
 
 PROMPT_VERSION = "official-comments-outlook-3"
@@ -37,6 +38,7 @@ class JevSettings:
     cache_dir: Path = Path("artifacts/jev_cache")
     use_forecast: bool = False
     forecast_strength: float = 0.08
+    local_venues: tuple[str, ...] = ()
 
     @classmethod
     def from_environment(cls):
@@ -45,6 +47,7 @@ class JevSettings:
             api_key=os.getenv("JEV_API_KEY", "").strip(),
             model=os.getenv("JEV_MODEL", "jev-1.14.0"),
             strength=float(os.getenv("JEV_STRENGTH", "0.10")),
+            local_venues=local_venue_codes(os.getenv("JEV_LOCAL_VENUES", "")),
         )
 
 
@@ -356,14 +359,21 @@ def _race_context(race_entries, venue, day, expected, settings, status, deadline
             if isinstance(exc, ModuleNotFoundError):
                 missing_dependency = exc
                 context.notices.append("PDF抽出用の依存関係を確認してください（pdfplumber）")
+    elif venue in settings.local_venues:
+        names = {}
+        if "racer_name" in race_entries:
+            names = dict(zip(race_entries.lane.astype(int), race_entries.racer_name.fillna("").astype(str)))
+        supplement_venue(context, day, venue, race_no, expected, names, use_forecast, settings.strength > 0)
+        _require_open(day, deadline)
     supplement_official(context, day, venue, race_no, expected, use_forecast, settings.strength > 0)
     _require_open(day, deadline)
     context.comments = {lane: text for lane, text in context.comments.items() if text and settings.strength}
-    status.update(sources=context.sources, notices=context.notices, comment_count=len(context.comments))
+    status.update(sources=context.sources, checked=context.checked, notices=context.notices,
+                  comment_count=len(context.comments))
     if not context.comments and not context.outlook:
         if missing_dependency:
             raise missing_dependency
-        raise JevUnavailable("対象レースの外部情報なし（通常予測を使用）")
+        raise JevUnavailable("補正に使える情報がないためJev未実行（通常予測を使用）")
     source_hash = sha256(json.dumps([day.isoformat(), venue, race_no, context.sources,
                                      status.get("pdf_hash")], sort_keys=True).encode()).hexdigest()
     return context, source_hash
@@ -418,10 +428,11 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
             corrected.adjusted_probability, comment_only.adjusted_probability,
             rtol=1e-10, atol=1e-12,
         )
-        if forecast_rules and "推奨レース展望" in context.sources:
+        hide_article = venue_code != "15" or "推奨レース展望" in context.sources
+        if forecast_rules and hide_article:
             forecast_rules.pop("evidence", None)
         status.update(forecast_requested=settings.use_forecast, forecast_applied=forecast_applied,
-                      outlook="" if "推奨レース展望" in context.sources else outlook, forecast_rules=forecast_rules)
+                      outlook="" if hide_article else outlook, forecast_rules=forecast_rules)
         if settings.use_forecast:
             status["forecast_skip_reason"] = (
                 "" if forecast_applied else

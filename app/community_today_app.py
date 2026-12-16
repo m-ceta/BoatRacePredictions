@@ -780,7 +780,7 @@ def render_prediction_tab() -> None:
         courses=course_overrides if course_overrides_valid else None,
     )
     from app.jev_ui import render_jev_prediction_options, settings_revision
-    jev_settings = render_jev_prediction_options(selected, "community")
+    jev_settings = render_jev_prediction_options(selected, "community", target_date, race_no)
     submitted = st.button("予測する", disabled=not course_overrides_valid)
 
     if not submitted:

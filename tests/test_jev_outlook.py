@@ -182,7 +182,7 @@ def test_streamlit_no_is_default_and_each_venue_opts_in_separately(monkeypatch, 
 import streamlit as st
 from app.jev_ui import render_jev_prediction_options, settings_revision
 venue = st.selectbox('venue', ['15', '01'])
-settings = render_jev_prediction_options(venue, 'test')
+settings = render_jev_prediction_options(venue, 'test', '2026-12-08', 1)
 st.json({'enabled': settings.enabled, 'forecast': settings.use_forecast, 'revision': settings_revision(settings)})
 ''')
     app.secrets["jev_enabled"] = True
@@ -221,6 +221,35 @@ def test_forecast_failure_keeps_original_prediction_and_never_exposes_provider_b
         jev.JevSettings(enabled=True, api_key="secret", use_forecast=True), time(10))
     assert result is source and not status["applied"]
     assert "secret-provider-body" not in json.dumps(status)
+
+
+def test_jev_result_resets_on_venue_race_and_day_changes(monkeypatch, tmp_path):
+    import tempfile
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    app = AppTest.from_string('''
+from types import SimpleNamespace
+import streamlit as st
+from app.jev_ui import render_jev_prediction_options, record_jev_result, render_jev_footer
+venue = st.selectbox("場", ["15","24"])
+race = st.selectbox("レース", [1, 2])
+day = st.selectbox("日", ["2026-12-16", "2026-12-17"])
+render_jev_prediction_options(venue, "test", day, race)
+if st.button("予測"):
+    record_jev_result(SimpleNamespace(venue=venue, venue_code=venue, race_no=race, race_date=day,
+                                     jev_status={"message":"見送り"}))
+render_jev_footer()
+''')
+    app.secrets["jev_enabled"] = True
+    app.run()
+    for index, value in enumerate(["24", 2, "2026-12-17"]):
+        app.button[0].click().run()
+        app.run()
+        assert any("見送り" in caption.value for caption in app.caption)
+        app.selectbox[index].set_value(value).run()
+        assert not app.exception and "jev_last_result" not in app.session_state
+        assert any("未実行" in caption.value for caption in app.caption)
 
 
 def test_missing_outlook_does_not_invent_relations(monkeypatch):

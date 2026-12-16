@@ -7,7 +7,33 @@
 掲載は開催・レースごとに異なる。[12R限定の例](https://www.boatrace.jp/owpc/pc/race/pitreport?hd=20260908&jcd=09&rno=11)もある。
 「熱戦レース」は事後記事なので対象外。推奨レース番号が違う展望は流用しない。
 公式の選手リンク順と登録番号で艇番を照合し、同姓など一意に対応できない姓には艇番を付けない。
-丸亀のみ従来の前日予想紙を優先する。その他の場独自サイトは下表の調査のみで、自動取得しない。
+丸亀は従来の前日予想紙を優先する。ほかの場は下記の設定で場別ソースを追加できる。
+
+## 場別取得（第4・第5段階）
+
+Streamlit Secrets の `jev_local_venues`（例：`["08", "23"]`）か環境変数
+`JEV_LOCAL_VENUES`（例：`08,23`）に、利用許諾を確認した場番号を指定する。未指定なら従来通り。
+`"all"` は21場で、従来の丸亀、個別許諾が必要な徳山・大村を含まない。
+設定しても当日締切前に「外部予測」をYesにして予測した場だけが対象。全場巡回は行わない。
+
+| 場 | 確認するもの |
+|---|---|
+| 23 唐津 | [出走表](https://www.boatrace-karatsu.jp/mobile/yosou/i_getsyussou.php?day=20260624&race=01)の選手別コメントと予想コメント、不足時は予想紙 |
+| 08 常滑・05 多摩川・09 津・10 三国・13 尼崎・14 鳴門・19 下関・20 若松 | 日付指定の予想紙。三国は行単位の文字抽出にも対応 |
+| 24 大村 | [レース別出走表](https://omurakyotei.jp/yosou/syussou.php?day=20261216&race=01)と[選手コメント](https://omurakyotei.jp/yosou/comment.php)。過去コメントは使わない |
+| 06 浜名湖・22 福岡 | 場別出走表の選手コメント等、不足時は予想紙 |
+| 12 住之江 | [前日予想メール](https://www.boatrace-suminoe.jp/txt/yoso_mail.html)の対象Rの前日予想のみ。全体展望や得点率ランキングは対象外 |
+| 21 芦屋 | [予想ページ](https://www.boatrace-ashiya.com/sp/index.php?page=yosou-yosou&race=2)のモーター・選手コメント、前日記者予想 |
+| 01 桐生・03 江戸川・18 徳山 | 日付照合が必要な固定URLの予想紙。江戸川は対象の2レース組 |
+| 02 戸田・04 平和島・07 蒲郡・11 びわこ・16 児島・17 宮島 | 場ごとの日付指定の予想紙 |
+| 15 丸亀 | 既存の専用PDF処理 |
+
+URLと抽出処理は [src/jev_venues.py](../src/jev_venues.py) を参照。場別のHTMLは3分単位、
+PDFの抽出データは30分単位でプロセス内キャッシュを利用する。6艇分の登録番号を艇番順に確認し、
+登録番号欄のない表は全員のフルネームと艇番を照合する。判別不能・紙面変更・通信障害などでは
+全国公式で未取得の種類を補う。いずれも確認できなければJevを呼び出さない。
+氏名が本文で一意に艇番に変換できない場合や、コメントが記載されていない場合は補正に使えないことがある。
+取得先の登録は全場の実サイトで抽出成功を確認したことを意味しない。
 
 ## 場別サイトの候補
 
@@ -49,4 +75,6 @@
 
 場別サイトも同様に、[戸田](https://www.boatrace-toda.jp/agreement.html)・[浜名湖](https://www.boatrace-hamanako.jp/sp/index.php?page=other-website)・[宮島](https://www.boatrace-miyajima.com/req.html)にはコンテンツの利用・著作権に関する規定がある。
 その他の場も外部AI送信の可否は未確認。新聞社提供記事の権利は場公式の利用条件だけで判断しない。
-[ボートレース日和](https://kyoteibiyori.com/terms.html)・[日刊スポーツ](https://www.nikkansports.com/policy/copyright.html) は無許可の自動取得やAI利用に制限があり、取得先に含めない。
+[ボートレース日和](https://kyoteibiyori.com/terms.html) は対象外。
+[徳山の予想紙](https://boatrace-tokuyama.jp/modules/raceinfo/?page=index_pdf)・[大村の予想サイト](https://omurakyotei.jp/yosou/)は
+[日刊スポーツの利用条件](https://www.nikkansports.com/policy/copyright.html)を確認し、必要な許諾を得るまで個別指定しない。

@@ -136,3 +136,42 @@ def test_deadline_crossed_during_fetch(monkeypatch, calls):
     frame, status = predict("14")
     assert not calls and "締切" in status["message"]
     assert "jev_correction_factor" not in frame
+
+
+def test_report_availability_notice_never_becomes_boat_one_comment(monkeypatch, calls):
+    def get(url, minute):
+        if "pitreport" in url:
+            return pit("24").replace("伸びは良い", "前日のピットリポートは7Rから12Rが表示対象になります。")
+        return index("24", race=9)
+
+    monkeypatch.setattr(official, "_official_html", get)
+    _, status = predict("24")
+    assert not calls and not status["applied"]
+    assert status["comment_count"] == 0
+    assert "7R～12R" in status["notices"][0] and "9R" in status["notices"][1]
+    assert len(status["checked"]) == 2
+
+
+def test_pitreport_ignores_reporter_note_and_handles_spacing():
+    html = pit("24").replace("出走表", "出走<br>表").replace("伸びは良い", "伸びは良い【取材者の目】記者の予想")
+    assert official.parse_pitreport(html, DAY, "24", 12, IDS) == {1: "伸びは良い"}
+
+
+def test_outlook_split_markup_excludes_post_race_text():
+    html = index("24", text="山田が逃げ、<br>田中が差して追走。").replace("推奨レース展望", "推奨<span>レース展望</span>")
+    assert official.parse_recommended_outlook(html, DAY, "24", 12, IDS) == "1号艇が逃げ、2号艇が差して追走。"
+
+
+def test_fetch_diagnostics_do_not_expose_response(monkeypatch, calls):
+    def get(url, minute):
+        if "pitreport" in url:
+            response = requests.Response()
+            response.status_code = 403
+            raise requests.HTTPError("private", response=response)
+        raise requests.Timeout("private")
+
+    monkeypatch.setattr(official, "_official_html", get)
+    _, status = predict("04")
+    assert not calls and "private" not in str(status)
+    assert "HTTP 403" in status["notices"][0]
+    assert "タイムアウト" in status["notices"][1]
