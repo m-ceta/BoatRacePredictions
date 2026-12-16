@@ -750,7 +750,7 @@ def render_prediction_tab() -> None:
     if not prediction_matches_selection(prediction, target_date, selected, race_no):
         return
     st.success(f"{selected}・{race_no}Rの予測が完了しました。")
-    from app.jev_ui import record_jev_result
+    from app.jev_ui import record_jev_result, render_jev_footer
     record_jev_result(prediction)
     render_st_comparison(prediction)
     _render_model_accuracy_summary(config_path)
@@ -786,6 +786,7 @@ def render_prediction_tab() -> None:
     trifecta_display = _trifecta_display_frame(prediction)
     trifecta_frame = _format_trifecta_frame(trifecta_display)
     _render_trifecta_table(trifecta_frame)
+    render_jev_footer()
 
 
 def render_download_tab() -> None:
@@ -998,8 +999,6 @@ def main() -> None:
     )
     with tabs[0]:
         render_prediction_tab()
-        from app.jev_ui import render_jev_footer
-        render_jev_footer()
     with tabs[1]:
         render_download_tab()
     with tabs[2]:
