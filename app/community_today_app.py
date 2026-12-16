@@ -14,6 +14,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.prediction_tables import (
+    inject_table_style as _inject_table_style,
+    render_centered_prediction_table as _render_centered_prediction_table,
+)
 from src.drive_restore import (
     download_and_restore_packages,
 )
@@ -385,46 +389,6 @@ def _trifecta_column_config(frame) -> dict[str, Any]:
     }
 
 
-def _render_centered_prediction_table(
-    frame: pd.DataFrame,
-    *,
-    formats: dict[str, str] | None = None,
-    bars: dict[str, tuple[float, float, str]] | None = None,
-) -> None:
-    styler = frame.style.hide(axis="index").format(formats or {}, na_rep="-")
-    for column, (min_value, max_value, color) in (bars or {}).items():
-        if column in frame.columns:
-            styler = styler.bar(subset=[column], vmin=min_value, vmax=max_value, color=color)
-    styler = styler.set_properties(
-        **{
-            "font-size": "1rem",
-            "text-align": "center",
-            "vertical-align": "middle",
-        }
-    )
-    styler = styler.set_table_styles(
-        [
-            {
-                "selector": "th",
-                "props": [
-                    ("font-size", "1rem"),
-                    ("font-weight", "700"),
-                    ("text-align", "center"),
-                    ("vertical-align", "middle"),
-                ],
-            },
-            {
-                "selector": "td",
-                "props": [
-                    ("text-align", "center"),
-                    ("vertical-align", "middle"),
-                ],
-            },
-        ]
-    )
-    st.markdown(f'<div class="centered-dataframe">{styler.to_html()}</div>', unsafe_allow_html=True)
-
-
 def _sort_ranking_frame(frame: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
     if frame.empty:
         return frame
@@ -479,7 +443,7 @@ def _render_ranking_table(frame: pd.DataFrame) -> None:
             if min_value == max_value:
                 max_value = min_value + 1.0
         bars[str(score_col)] = (min_value, max_value, "#d7e9ff")
-    _render_centered_prediction_table(frame, formats=formats, bars=bars)
+    _render_centered_prediction_table(frame, formats=formats, bars=bars, ranking=True)
 
 
 def _render_trifecta_table(frame: pd.DataFrame) -> None:
@@ -531,55 +495,6 @@ def _percent_value(value: object) -> float | None:
 
 def _dataframe_height(row_count: int, row_height: int = 34, header_height: int = 38) -> int:
     return header_height + max(int(row_count), 1) * row_height + 8
-
-
-def _inject_table_style() -> None:
-    st.markdown(
-        """
-<style>
-div[data-testid="stExpander"] details {
-  border: 1px solid var(--primary-color, #2563eb);
-  border-radius: 0.6rem;
-}
-div[data-testid="stExpander"] summary {
-  background-color: var(--secondary-background-color, #f0f2f6);
-  border-radius: 0.6rem;
-  cursor: pointer;
-  padding: 0.8rem 1rem;
-}
-div[data-testid="stExpander"] summary:hover {
-  outline: 2px solid var(--primary-color, #2563eb);
-  outline-offset: -2px;
-}
-div[data-testid="stExpander"] summary p {
-  font-weight: 600;
-}
-
-div[data-testid="stDataFrame"] [role="gridcell"],
-div[data-testid="stDataFrame"] [role="columnheader"] {
-  font-size: 1rem;
-  justify-content: center;
-  text-align: center;
-}
-div[data-testid="stDataFrame"] [role="gridcell"] > div,
-div[data-testid="stDataFrame"] [role="columnheader"] > div {
-  justify-content: center;
-  text-align: center;
-}
-.centered-dataframe table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.centered-dataframe th,
-.centered-dataframe td {
-  padding: 0.45rem 0.6rem;
-  text-align: center !important;
-  vertical-align: middle !important;
-}
-</style>
-""",
-        unsafe_allow_html=True,
-    )
 
 
 def _confidence_label(score: float) -> str:

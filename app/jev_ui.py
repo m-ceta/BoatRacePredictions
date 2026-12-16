@@ -106,8 +106,8 @@ def render_jev_footer():
     settings = read_jev_settings()
     configured = "無効" if not settings.enabled else ("有効" if settings.api_key else "有効・キー未設定")
     status = st.session_state.get("jev_last_result")
-    _, corner = st.columns([2, 3])
-    with corner:
+    with st.container():
+        st.markdown("**Jev連携**")
         st.caption(f"Jev連携：{configured}")
         if settings.enabled:
             st.caption(f"全国公式：24場 ／ 丸亀予想紙：有効 ／ 追加の場別サイト：{len(settings.local_venues)}場"
@@ -120,6 +120,10 @@ def render_jev_footer():
             st.caption(status["venue_source_status"])
         for notice in status.get("notices", []):
             st.caption(notice)
+        if not status.get("applied"):
+            if status.get("forecast_skip_reason"):
+                st.caption(f"展望補正：見送り（{status['forecast_skip_reason']}）")
+            return
         with st.expander("機力補正の詳細" if status.get("numeric") else "Jev補正の詳細", expanded=False):
             st.write(status.get("message", ""))
             if status.get("cached"):
@@ -143,13 +147,17 @@ def render_jev_footer():
                 st.write("参照した公式の展望")
                 st.write(status["outlook"])
             rules = status.get("forecast_rules")
-            if rules:
+            if status.get("forecast_applied") and rules and rules.get("primary"):
                 labels = {"primary": "主導・攻め候補", "beneficiary": "追走・展開利候補", "remain": "内側で残る候補"}
-                rows = [{"役割": label, "艇番": rules.get(role)} for role, label in labels.items()]
-                if "evidence" in rules:
-                    for role, row in zip(labels, rows):
+                rows = []
+                for role, label in labels.items():
+                    if not rules.get(role):
+                        continue
+                    row = {"役割": label, "艇番": rules[role]}
+                    if "evidence" in rules:
                         row["根拠文"] = rules["evidence"].get(role, "確かな根拠なし")
-                st.dataframe(pd.DataFrame(rows), hide_index=True)
+                    rows.append(row)
+                st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
                 if rules.get("conditional_skipped"):
                     st.caption("進入変更などの条件付き記述は、条件を確認できないため補正に使用していません。")
             diagnostics = status.get("diagnostics")
@@ -168,15 +176,16 @@ def render_jev_footer():
                      "PDF候補の登録番号": closest.get(lane, closest.get(str(lane)))}
                     for lane in range(1, 7)
                 ]), hide_index=True)
-            if status.get("ratings"):
+            ratings = status.get("ratings") or {}
+            if any(key.startswith("boat") and value in (-1., 1.) for key, value in ratings.items()):
                 labels = {"turn": "出足・回り足", "stretch": "伸び", "start": "起こし・ST"}
                 rows = [{"艇番": lane, **{
                     label: {1.: "良好", -1.: "不安あり", 0.: "中立・不明"}.get(
-                        status["ratings"].get(f"boat{lane}_{dimension}"), "不明")
+                        ratings.get(f"boat{lane}_{dimension}"), "不明")
                     for dimension, label in labels.items()
                 }} for lane in range(1, 7)]
-                st.dataframe(pd.DataFrame(rows), hide_index=True)
+                st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
             if status.get("comparison"):
                 st.caption("補正後の上位20候補と、同じ買い目の補正前確率")
-                st.dataframe(pd.DataFrame(status["comparison"]), hide_index=True)
+                st.dataframe(pd.DataFrame(status["comparison"]), hide_index=True, use_container_width=True)
             st.caption("補正後確率の校正・精度改善は未検証です。")

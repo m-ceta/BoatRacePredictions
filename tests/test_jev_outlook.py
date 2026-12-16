@@ -268,6 +268,36 @@ def test_missing_outlook_does_not_invent_relations(monkeypatch):
     assert "抽出できません" in status["forecast_skip_reason"]
 
 
+@pytest.mark.parametrize("comment_applied", [False, True])
+def test_footer_skips_empty_tables_when_outlook_is_inconclusive(monkeypatch, tmp_path, comment_applied):
+    import tempfile
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    app = AppTest.from_string("""
+import streamlit as st
+from app.jev_ui import render_jev_footer
+render_jev_footer()
+""")
+    app.session_state["jev_last_result"] = {
+        "race": "2026-12-16・12・6R", "applied": comment_applied,
+        "forecast_requested": True, "forecast_applied": False,
+        "forecast_skip_reason": "主導艇を確定できませんでした",
+        "forecast_rules": {"primary": None, "beneficiary": None, "remain": None},
+        "ratings": {"outlook_primary": "unknown", **({"boat2_start": 1.} if comment_applied else {})},
+    }
+    app.run()
+    assert not app.exception
+    assert not app.get("column")
+    assert any("主導艇を確定できませんでした" in caption.value for caption in app.caption)
+    if comment_applied:
+        assert len(app.dataframe) == 1
+        assert app.dataframe[0].value.loc[1, "起こし・ST"] == "良好"
+    else:
+        assert not app.dataframe
+        assert not app.expander
+
+
 def test_footer_displays_external_outlook_and_grounded_roles(monkeypatch, tmp_path):
     import tempfile
     from streamlit.testing.v1 import AppTest
@@ -277,7 +307,8 @@ def test_footer_displays_external_outlook_and_grounded_roles(monkeypatch, tmp_pa
 import streamlit as st
 from app.jev_ui import render_jev_footer
 st.session_state['jev_last_result'] = {
-    'race': '15 / 4R', 'message': 'コメント・展望の補正成功', 'forecast_requested': True,
+    'race': '15 / 4R', 'message': '展望補正成功', 'forecast_requested': True, 'applied': True,
+    'ratings': {'outlook_primary': 'boat5'},
     'forecast_applied': True, 'outlook': '5号艇が攻め、6号艇が続く。',
     'forecast_rules': {'primary': 5, 'beneficiary': 6, 'remain': None,
                        'evidence': {'primary': '5号艇が攻め、6号艇が続く'}},
@@ -289,5 +320,7 @@ render_jev_footer()
     app.run()
     assert not app.exception
     assert any("展望補正：適用" in caption.value for caption in app.caption)
+    assert len(app.dataframe) == 1
+    assert len(app.dataframe[0].value) == 2
     assert app.dataframe[0].value.loc[0, "艇番"] == 5
     assert app.dataframe[0].value.loc[1, "艇番"] == 6
