@@ -1,4 +1,4 @@
-"""Optional, bounded Marugame comment/outlook correction; never replaces v1."""
+"""Optional, bounded pre-race comment/outlook correction; never replaces v1."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -19,7 +19,10 @@ import numpy as np
 import pandas as pd
 import requests
 
-PROMPT_VERSION = "marugame-comments-outlook-2"
+from src.jev_official import RaceContext, supplement_official
+from src.today_schedule import current_jst_datetime
+
+PROMPT_VERSION = "official-comments-outlook-3"
 _LOCK = threading.Lock()
 _LAST_CALL = 0.0
 
@@ -149,7 +152,7 @@ def comments_from_tables(tables, expected: dict[int, int], *, include_forecast=F
     comments, outlook = matches[0]
     if any(len(text) > 1200 for text in comments.values()):
         raise JevUnavailable("コメント列の抽出範囲が想定外です")
-    if not any(len(text) >= 3 for text in comments.values()):
+    if not any(len(text) >= 3 for text in comments.values()) and not (include_forecast and outlook):
         raise JevUnavailable("利用できる選手コメントがありません")
     return {"comments": comments, "outlook": outlook} if include_forecast else comments
 
@@ -216,6 +219,8 @@ DIMENSIONS = {
 def build_questions(comments, outlook=""):
     questions = {}
     for lane in range(1, 7):
+        if not comments.get(lane):
+            continue
         for dimension, description in DIMENSIONS.items():
             questions[f"boat{lane}_{dimension}"] = {
                 "type": "choice",
@@ -258,13 +263,13 @@ def validate_answers(payload, questions):
     return ratings
 
 
-def judge_comments(comments, settings, pdf_hash, expected, outlook=""):
+def judge_comments(comments, settings, source_hash, expected, outlook=""):
     global _LAST_CALL
     questions = build_questions(comments, outlook)
     state = {f"boat{lane}": text for lane, text in comments.items()}
     if outlook:
         state["outlook"] = outlook
-    digest = sha256(json.dumps({"pdf": pdf_hash, "lineup": expected, "state": state,
+    digest = sha256(json.dumps({"source": source_hash, "lineup": expected, "state": state,
                                "model": settings.model, "prompt": PROMPT_VERSION}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     path = settings.cache_dir / f"judgment_{digest}.json"
     if path.exists():
@@ -287,7 +292,7 @@ def judge_comments(comments, settings, pdf_hash, expected, outlook=""):
     payload = response.json()
     ratings = validate_answers(payload, questions)
     _save_json(path, {"model": payload.get("model", settings.model), "answers": payload["answers"],
-                      "pdf_hash": pdf_hash, "prompt_version": PROMPT_VERSION,
+                      "source_hash": source_hash, "prompt_version": PROMPT_VERSION,
                       "retrieved_at": datetime.now(timezone.utc).isoformat()})
     return ratings, False, payload.get("model", settings.model)
 
@@ -303,7 +308,7 @@ def correct_probabilities(frame, ratings, strength, forecast_rules=None, forecas
         raise JevUnavailable("通常予測の確率が不正です")
     weights = ((.45, .35, .20), (.65, .25, .10), (.70, .20, .10))
     scores = np.asarray([
-        sum(sum(w * ratings[f"boat{boat}_{dim}"] for w, dim in zip(weights[position], DIMENSIONS))
+        sum(sum(w * ratings.get(f"boat{boat}_{dim}", 0.) for w, dim in zip(weights[position], DIMENSIONS))
             for position, boat in enumerate(ticket)) / 3 for ticket in tickets
     ])
     from src.jev_outlook import outlook_ticket_scores
@@ -318,7 +323,53 @@ def correct_probabilities(frame, ratings, strength, forecast_rules=None, forecas
     return result
 
 
-def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=None):
+def _require_open(race_date, deadline):
+    now = current_jst_datetime()
+    if race_date != now.date() or deadline is None or now.time() >= deadline:
+        raise JevUnavailable("当日の締切前と確認できないため通常予測を使用")
+
+
+def _race_context(race_entries, venue, day, expected, settings, status, deadline):
+    context = RaceContext()
+    missing_dependency = None
+    race_no = int(race_entries["race_no"].iloc[0])
+    if not 1 <= race_no <= 12 or not race_entries["race_no"].eq(race_no).all():
+        raise JevUnavailable("レース番号を確認できません")
+    _require_open(day, deadline)
+    use_forecast = settings.use_forecast and settings.forecast_strength > 0
+    if use_forecast and "course" in race_entries and not race_entries.course.eq(race_entries.lane).all():
+        use_forecast = False
+        context.notices.append("枠なりでないため展望補正を見送りました")
+    if venue == "15":
+        try:
+            data, url = _download_pdf(day, settings.cache_dir)
+            status.update(pdf_url=url, pdf_hash=sha256(data).hexdigest())
+            if use_forecast:
+                parsed = extract_pdf_race_context(data, expected)
+                context.comments, context.outlook = parsed["comments"], parsed["outlook"]
+            else:
+                context.comments = extract_pdf_comments(data, expected)
+            context.sources["丸亀公式PDF"] = url
+        except Exception as exc:
+            status["diagnostics"] = getattr(exc, "diagnostics", None)
+            context.notices.append(f"丸亀公式PDF：取得・照合失敗（{type(exc).__name__}）")
+            if isinstance(exc, ModuleNotFoundError):
+                missing_dependency = exc
+                context.notices.append("PDF抽出用の依存関係を確認してください（pdfplumber）")
+    supplement_official(context, day, venue, race_no, expected, use_forecast, settings.strength > 0)
+    _require_open(day, deadline)
+    context.comments = {lane: text for lane, text in context.comments.items() if text and settings.strength}
+    status.update(sources=context.sources, notices=context.notices, comment_count=len(context.comments))
+    if not context.comments and not context.outlook:
+        if missing_dependency:
+            raise missing_dependency
+        raise JevUnavailable("対象レースの外部情報なし（通常予測を使用）")
+    source_hash = sha256(json.dumps([day.isoformat(), venue, race_no, context.sources,
+                                     status.get("pdf_hash")], sort_keys=True).encode()).hexdigest()
+    return context, source_hash
+
+
+def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=None, deadline=None):
     """Failures are nonfatal and never change the original DataFrame."""
     status = {"enabled": False, "state": "disabled", "message": "外部予測を利用しない（通常v1）", "applied": False}
     try:
@@ -327,8 +378,8 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
         status["forecast_requested"] = settings.use_forecast
         if not settings.enabled:
             return frame, status
-        if venue_code != "15":
-            return frame, {**status, "state": "not_applicable", "message": "有効・丸亀以外のため対象外"}
+        if venue_code not in {f"{number:02}" for number in range(1, 25)} or "race_no" not in race_entries:
+            return frame, {**status, "state": "not_applicable", "message": "場・レース番号を確認できません"}
         if not settings.api_key:
             return frame, {**status, "state": "missing_key", "message": "有効・APIキー未設定（通常予測）"}
         if not math.isfinite(settings.strength) or not 0 <= settings.strength <= .3:
@@ -341,19 +392,15 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
         if len(race_entries) != 6 or set(expected) != set(range(1, 7)) or len(set(expected.values())) != 6:
             raise JevUnavailable("6艇の出走者を照合できません")
         with _LOCK:
-            data, url = _download_pdf(race_date, settings.cache_dir)
-            pdf_hash = sha256(data).hexdigest()
-            status.update(pdf_url=url, pdf_hash=pdf_hash)
-            outlook = ""
-            if settings.use_forecast:
-                context = extract_pdf_race_context(data, expected)
-                comments, outlook = context["comments"], context["outlook"]
-            else:
-                comments = extract_pdf_comments(data, expected)
+            context, source_hash = _race_context(
+                race_entries, venue_code, race_date, expected, settings, status, deadline,
+            )
+            comments, outlook = context.comments, context.outlook
             if outlook:
-                ratings, cached, model = judge_comments(comments, settings, pdf_hash, expected, outlook=outlook)
+                ratings, cached, model = judge_comments(comments, settings, source_hash, expected, outlook=outlook)
             else:
-                ratings, cached, model = judge_comments(comments, settings, pdf_hash, expected)
+                ratings, cached, model = judge_comments(comments, settings, source_hash, expected)
+            _require_open(race_date, deadline)
         from src.jev_outlook import grounded_outlook_rules
         forecast_rules = grounded_outlook_rules(ratings, outlook) if outlook else None
         corrected = correct_probabilities(
@@ -364,15 +411,17 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
         changed = not np.allclose(corrected.adjusted_probability, frame[baseline_column], rtol=1e-10, atol=1e-12)
         status.update(state="applied" if changed else "neutral", applied=changed,
                       message="補正成功" if changed else "判定完了・補正不要（通常予測）",
-                      cached=cached, model=model, pdf_url=url, pdf_hash=pdf_hash,
+                      cached=cached, model=model,
                       prompt_version=PROMPT_VERSION, ratings=ratings)
         comment_only = correct_probabilities(frame, ratings, settings.strength)
-        forecast_applied = not np.allclose(
+        forecast_applied = changed and not np.allclose(
             corrected.adjusted_probability, comment_only.adjusted_probability,
             rtol=1e-10, atol=1e-12,
         )
+        if forecast_rules and "推奨レース展望" in context.sources:
+            forecast_rules.pop("evidence", None)
         status.update(forecast_requested=settings.use_forecast, forecast_applied=forecast_applied,
-                      outlook=outlook, forecast_rules=forecast_rules)
+                      outlook="" if "推奨レース展望" in context.sources else outlook, forecast_rules=forecast_rules)
         if settings.use_forecast:
             status["forecast_skip_reason"] = (
                 "" if forecast_applied else
@@ -381,7 +430,8 @@ def apply_jev_correction(frame, race_entries, venue_code, race_date, settings=No
                 "補正上限等により、コメント補正のみの結果から変化がありませんでした"
             )
             status["message"] = (
-                "コメント・展望の補正成功" if forecast_applied and changed else
+                "展望補正成功" if forecast_applied and not comments else
+                "コメント・展望の補正成功" if forecast_applied else
                 ("コメント補正成功・展望補正は見送り" if changed else "補正不要・通常v1を使用")
             )
         return (corrected if changed else frame), status

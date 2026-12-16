@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, time
 import itertools
 import json
 from types import SimpleNamespace
@@ -9,9 +9,17 @@ import pytest
 
 from src import jev_correction as jev
 
+COMMENTS = {lane: "足は普通" for lane in range(1, 7)}
+
+
+@pytest.fixture(autouse=True)
+def before_start(monkeypatch):
+    monkeypatch.setattr(jev, "current_jst_datetime", lambda: datetime(2026, 12, 9, 9))
+    monkeypatch.setattr("src.jev_official._official_html", lambda *args: "")
+
 
 def entries():
-    return pd.DataFrame({"lane": range(1, 7), "racer_id": range(4001, 4007)})
+    return pd.DataFrame({"lane": range(1, 7), "racer_id": range(4001, 4007), "race_no": 1})
 
 
 def candidates():
@@ -37,7 +45,7 @@ def answer_payload():
     return {"model": "jev-test", "answers": {
         name: {"type": "choice", "choice": "good", "confidence": .9,
                "probabilities": {"good": .9, "normal": .04, "bad": .03, "unknown": .03}}
-        for name in jev.build_questions({})
+        for name in jev.build_questions(COMMENTS)
     }}
 
 
@@ -114,7 +122,7 @@ def test_answer_certainty_is_not_interpreted_as_winning_probability():
     payload = answer_payload()
     payload["answers"]["boat1_turn"]["confidence"] = .1
     payload["answers"]["boat2_turn"].update(choice="unknown")
-    ratings = jev.validate_answers(payload, jev.build_questions({}))
+    ratings = jev.validate_answers(payload, jev.build_questions(COMMENTS))
     assert ratings["boat1_turn"] == 0
     assert ratings["boat2_turn"] == 0
     assert ratings["boat3_turn"] == 1
@@ -133,7 +141,7 @@ def test_malformed_answers_are_rejected(case):
     else:
         answer["confidence"] = 1.1
     with pytest.raises(jev.JevUnavailable):
-        jev.validate_answers(payload, jev.build_questions({}))
+        jev.validate_answers(payload, jev.build_questions(COMMENTS))
 
 
 def ratings():
@@ -157,7 +165,7 @@ def test_bounded_correction_normalizes_full_120_without_mutating_v1():
 
 @pytest.mark.parametrize("enabled,key,venue,state", [
     (False, "secret", "15", "disabled"),
-    (True, "secret", "01", "not_applicable"),
+    (True, "secret", "25", "not_applicable"),
     (True, "", "15", "missing_key"),
 ])
 def test_disabled_or_out_of_scope_never_accesses_network(monkeypatch, enabled, key, venue, state):
@@ -177,7 +185,7 @@ def test_apply_success_and_safe_failure(monkeypatch):
     monkeypatch.setattr(jev, "judge_comments", lambda *a: (ratings(), False, "jev-test"))
     frame = candidates()
     settings = jev.JevSettings(enabled=True, api_key="hidden-secret")
-    result, status = jev.apply_jev_correction(frame, entries(), "15", date(2026, 12, 9), settings)
+    result, status = jev.apply_jev_correction(frame, entries(), "15", date(2026, 12, 9), settings, time(10))
     assert status["applied"]
     assert status["state"] == "applied"
     assert result.adjusted_probability.sum() == pytest.approx(1)
@@ -185,7 +193,7 @@ def test_apply_success_and_safe_failure(monkeypatch):
     def fail(*args):
         raise RuntimeError("hidden-secret")
     monkeypatch.setattr(jev, "judge_comments", fail)
-    result, status = jev.apply_jev_correction(frame, entries(), "15", date(2026, 12, 9), settings)
+    result, status = jev.apply_jev_correction(frame, entries(), "15", date(2026, 12, 9), settings, time(10))
     assert result is frame
     assert not status["applied"]
     assert "hidden-secret" not in json.dumps(status)
@@ -225,7 +233,7 @@ def test_missing_pdf_dependency_is_identified_without_exposing_exception_body(mo
     original = candidates()
     result, status = jev.apply_jev_correction(
         original, entries(), "15", date(2026, 12, 9),
-        jev.JevSettings(enabled=True, api_key="hidden-secret"))
+        jev.JevSettings(enabled=True, api_key="hidden-secret"), time(10))
     assert result is original
     assert status["state"] == "missing_dependency"
     assert "pdfplumber" in status["message"]

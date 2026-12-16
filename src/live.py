@@ -298,6 +298,7 @@ def predict_today_race(
 
     trifecta, jev_status = apply_jev_correction(
         trifecta, race_entries, venue_code, target_date, jev_settings,
+        _parse_program_race_schedule(program_text).get(venue_code, {}).get(int(race_no)),
     )
     confidence_score = calculate_prediction_confidence(ranking, trifecta)
     odds = fetch_boatrace_trifecta_odds(target_date, venue_code, int(race_no))

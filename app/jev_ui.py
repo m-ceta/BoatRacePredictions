@@ -2,6 +2,7 @@
 from hashlib import sha256
 from dataclasses import replace
 import os
+import time
 
 import pandas as pd
 import streamlit as st
@@ -32,23 +33,26 @@ def read_jev_settings():
 
 def settings_revision(settings):
     # Only a digest participates in Streamlit cache keys; never the credential.
-    return (settings.enabled, settings.model, settings.strength,
+    return (settings.enabled, int(time.time() // 60) if settings.enabled else None,
+            settings.model, settings.strength,
             settings.use_forecast, settings.forecast_strength,
             sha256(settings.api_key.encode()).hexdigest())
 
 
 def render_jev_prediction_options(venue, key_prefix):
     settings = read_jev_settings()
-    if str(venue) != "15":
+    if str(venue) not in {f"{number:02}" for number in range(1, 25)}:
         return replace(settings, enabled=False, use_forecast=False)
     selection = st.radio(
-        "外部予測を利用しますか？（丸亀のみ）", ["No", "Yes"], index=0,
-        horizontal=True, key=f"{key_prefix}_external_prediction",
-        help="No：通常v1。Yes：公式PDFの選手コメントと展開予想を使い、三連単を小幅補正します。",
+        "外部予測を利用しますか？", ["No", "Yes"], index=0,
+        horizontal=True, key=f"{key_prefix}_{venue}_external_prediction",
+        help="No：通常予測。Yes：対象レースの公式コメントや展望をJevで分析し、三連単を小幅補正します。",
     )
     use_external = selection == "Yes"
     if use_external:
-        st.caption("公式の展望は他者の予想です。根拠が明確な艇同士の関係だけを小さく反映します。")
+        st.caption("公式のピットレポート・推奨レース展望を利用します。対象情報がない場合は通常予測です。")
+        if str(venue) == "15":
+            st.caption("丸亀では公式の前日予想紙を優先します。")
         if not settings.enabled:
             st.warning("Jev連携が無効です。Secretsの jev_enabled を有効にしてください。今回は通常予測になります。")
         elif not settings.api_key:
@@ -73,7 +77,7 @@ def record_jev_result(prediction):
 
 def render_jev_footer():
     settings = read_jev_settings()
-    configured = "無効" if not settings.enabled else ("有効（丸亀のみ）" if settings.api_key else "有効・キー未設定")
+    configured = "無効" if not settings.enabled else ("有効（全24場・掲載時のみ）" if settings.api_key else "有効・キー未設定")
     status = st.session_state.get("jev_last_result")
     _, corner = st.columns([2, 3])
     with corner:
@@ -86,8 +90,12 @@ def render_jev_footer():
             st.write(status.get("message", ""))
             if status.get("cached"):
                 st.caption("保存済みの判定を再利用（今回のJev API呼び出しなし）")
-            if status.get("pdf_url"):
-                st.link_button("参照した丸亀公式PDF", status["pdf_url"])
+            for label, url in status.get("sources", {}).items():
+                st.link_button(f"参照した{label}", url)
+            if "comment_count" in status:
+                st.caption(f"選手コメント：{status['comment_count']}/6艇")
+            for notice in status.get("notices", []):
+                st.caption(notice)
             if status.get("forecast_requested"):
                 st.caption("展望補正：" + ("適用" if status.get("forecast_applied") else "見送り"))
                 if status.get("forecast_skip_reason"):
@@ -98,11 +106,11 @@ def render_jev_footer():
             rules = status.get("forecast_rules")
             if rules:
                 labels = {"primary": "主導・攻め候補", "beneficiary": "追走・展開利候補", "remain": "内側で残る候補"}
-                st.dataframe(pd.DataFrame([
-                    {"役割": label, "艇番": rules.get(role),
-                     "根拠文": rules.get("evidence", {}).get(role, "確かな根拠なし")}
-                    for role, label in labels.items()
-                ]), hide_index=True)
+                rows = [{"役割": label, "艇番": rules.get(role)} for role, label in labels.items()]
+                if "evidence" in rules:
+                    for role, row in zip(labels, rows):
+                        row["根拠文"] = rules["evidence"].get(role, "確かな根拠なし")
+                st.dataframe(pd.DataFrame(rows), hide_index=True)
                 if rules.get("conditional_skipped"):
                     st.caption("進入変更などの条件付き記述は、条件を確認できないため補正に使用していません。")
             diagnostics = status.get("diagnostics")

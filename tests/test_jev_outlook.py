@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, time
 import json
 from types import SimpleNamespace
 
@@ -9,6 +9,12 @@ import pytest
 
 from src import jev_correction as jev
 from src.jev_outlook import build_outlook_questions, grounded_outlook_rules, outlook_ticket_scores
+
+
+@pytest.fixture(autouse=True)
+def before_start(monkeypatch):
+    monkeypatch.setattr(jev, "current_jst_datetime", lambda: datetime(2026, 12, 8, 9))
+    monkeypatch.setattr("src.jev_official._official_html", lambda *args: "")
 
 
 OUTLOOK = "5号艇が仕掛けて突破する。6号艇はマーク差しで追走する。1号艇は内で粘る。"
@@ -158,7 +164,7 @@ def test_application_uses_selected_outlook_and_fails_safely(monkeypatch):
     source = source_frame()
     lineup = pd.DataFrame({"lane": range(1, 7), "racer_id": range(4001, 4007)})
     settings = jev.JevSettings(enabled=True, api_key="secret", use_forecast=True)
-    result, status = jev.apply_jev_correction(source, lineup, "15", date(2026, 12, 8), settings)
+    result, status = jev.apply_jev_correction(source, lineup.assign(race_no=1), "15", date(2026, 12, 8), settings, time(10))
     assert calls == [OUTLOOK]
     assert status["forecast_applied"] and status["applied"]
     assert result.adjusted_probability.sum() == pytest.approx(1.)
@@ -167,7 +173,7 @@ def test_application_uses_selected_outlook_and_fails_safely(monkeypatch):
     assert calls == [OUTLOOK]
 
 
-def test_streamlit_no_is_default_yes_changes_settings_and_other_venues_hide_it(monkeypatch, tmp_path):
+def test_streamlit_no_is_default_and_each_venue_opts_in_separately(monkeypatch, tmp_path):
     import tempfile
     from streamlit.testing.v1 import AppTest
 
@@ -192,8 +198,10 @@ st.json({'enabled': settings.enabled, 'forecast': settings.use_forecast, 'revisi
     assert before["revision"] != after["revision"]
     assert "secret" not in app.json[0].value
     app.selectbox[0].set_value("01").run()
-    assert not app.exception and not app.radio
+    assert not app.exception and app.radio[0].value == "No"
     assert not json.loads(app.json[0].value)["enabled"]
+    app.radio[0].set_value("Yes").run()
+    assert json.loads(app.json[0].value)["enabled"]
 
 
 def test_forecast_failure_keeps_original_prediction_and_never_exposes_provider_body(monkeypatch):
@@ -209,8 +217,8 @@ def test_forecast_failure_keeps_original_prediction_and_never_exposes_provider_b
     source = source_frame()
     lineup = pd.DataFrame({"lane": range(1, 7), "racer_id": range(4001, 4007)})
     result, status = jev.apply_jev_correction(
-        source, lineup, "15", date(2026, 12, 8),
-        jev.JevSettings(enabled=True, api_key="secret", use_forecast=True))
+        source, lineup.assign(race_no=1), "15", date(2026, 12, 8),
+        jev.JevSettings(enabled=True, api_key="secret", use_forecast=True), time(10))
     assert result is source and not status["applied"]
     assert "secret-provider-body" not in json.dumps(status)
 
@@ -224,8 +232,8 @@ def test_missing_outlook_does_not_invent_relations(monkeypatch):
     monkeypatch.setattr(jev, "judge_comments", lambda *a: (ratings, False, "test"))
     source = source_frame()
     result, status = jev.apply_jev_correction(
-        source, pd.DataFrame({"lane": range(1, 7), "racer_id": range(4001, 4007)}),
-        "15", date(2026, 12, 8), jev.JevSettings(enabled=True, api_key="secret", use_forecast=True))
+        source, pd.DataFrame({"lane": range(1, 7), "racer_id": range(4001, 4007), "race_no": 1}),
+        "15", date(2026, 12, 8), jev.JevSettings(enabled=True, api_key="secret", use_forecast=True), time(10))
     assert result is source
     assert not status["forecast_applied"]
     assert "抽出できません" in status["forecast_skip_reason"]
